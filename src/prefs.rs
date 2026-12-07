@@ -93,10 +93,6 @@ pub fn set_bool(name: &str, on: bool) {
     set_dword(name, on as u32);
 }
 
-pub fn get_dword(name: &str) -> Option<u32> {
-    get_dword_at(&profile::registry_key(), name)
-}
-
 pub fn set_dword(name: &str, v: u32) {
     set_raw(&profile::registry_key(), name, REG_DWORD, &v.to_le_bytes());
 }

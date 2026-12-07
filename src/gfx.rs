@@ -273,8 +273,8 @@ impl Gfx {
         }
     }
 
-    /// Off-screen software target over a WIC bitmap (screenshots and layout tests). Needs COM.
-    #[cfg(any(test, debug_assertions))]
+    /// Off-screen software target over a WIC bitmap (`--shots`, debug builds only). Needs COM.
+    #[cfg(debug_assertions)]
     pub fn bitmap_target(
         &self,
         w: u32,

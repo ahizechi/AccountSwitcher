@@ -1,8 +1,6 @@
 //! A separate, invisible desktop for checks that open windows. Nothing started on it appears on
 //! the user's screen or takes their focus, and it goes when the last handle to it closes.
 
-#![allow(dead_code)]
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -159,6 +157,8 @@ impl Child {
         unsafe { WaitForSingleObject(self.process, timeout.as_millis() as u32) == WAIT_OBJECT_0 }
     }
 
+    // Used by the end-to-end tests, not by asctl (both include this file).
+    #[allow(dead_code)]
     pub fn exit_code(&self) -> Option<u32> {
         let mut code = 0u32;
         unsafe { GetExitCodeProcess(self.process, &mut code) }.ok()?;
@@ -166,6 +166,8 @@ impl Child {
     }
 
     /// Asks its windows on `desktop` to close, then ends it if it hasn't within `grace`.
+    // Used by asctl, not by the end-to-end tests (both include this file).
+    #[allow(dead_code)]
     pub fn close(&self, desktop: &Desktop, grace: Duration) {
         for h in desktop.windows_of(self.pid) {
             unsafe {
