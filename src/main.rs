@@ -3,7 +3,8 @@
 //! left to the user.
 //!
 //! This file holds the app state, what each control does and the window procedures. The tray
-//! icon, the flyout window, the add/edit form and the colours have modules of their own.
+//! icon, the flyout window, the add/edit form, the colours and self-updates have modules of
+//! their own.
 //!
 //! Handlers change the app state and queue what Windows must do (`Fx`); the queue runs once the
 //! state is released. Windows often answers those calls by sending more messages straight back
@@ -21,6 +22,7 @@ mod pick;
 mod shots;
 mod theme;
 mod tray;
+mod updating;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -67,10 +69,8 @@ const WM_PICK_DECEIVE: u32 = WM_APP + 9;
 
 const MAIN_CLASS: PCWSTR = w!("AccountSwitcherTray");
 const PANEL_CLASS: PCWSTR = w!("AccountSwitcherPanel");
-/// Looks for a new release (main window timer).
-const T_UPDATE: usize = 5;
-/// An update is in place: restarts into it once nobody is using the app (main window timer).
-const T_RESTART: usize = 6;
+/// How far (in DIPs) a held handle must move before its account row is dragged.
+const DRAG_START: f32 = 3.0;
 
 /// Result of a switch, sent from the worker thread to the window.
 struct Switched {
@@ -81,19 +81,9 @@ struct Switched {
 /// What a worker thread finished.
 enum Done {
     Switched(Switched),
-    Update(Result<Found, String>),
+    Update(Result<updating::Found, String>),
     /// A chosen Deceive was checked and copied, or why not.
     Deceive(Result<deceive::Chosen, String>),
-}
-
-/// What an update check found.
-enum Found {
-    /// Nothing newer (or only a release already seen and not required).
-    Nothing,
-    /// A newer release this copy isn't required to install; only asking installs it.
-    Optional(update::Version),
-    /// A release now in place on disk.
-    Installed(update::Version),
 }
 
 /// Results from worker threads, waiting for the main window. The window message only says to look
@@ -430,132 +420,6 @@ fn quit(app: &mut App) {
     app.fx(Fx::Destroy(app.main));
 }
 
-/// Whether this copy updates itself: the installed copy of a release build.
-fn updates_offered() -> bool {
-    install::enabled() && install::is_installed()
-}
-
-/// How often the installed copy looks for a new release (milliseconds). Test profiles look every
-/// second.
-fn check_every() -> u32 {
-    if profile::name().is_some() {
-        1000
-    } else {
-        update::CHECK_EVERY.as_millis() as u32
-    }
-}
-const RESTART_POLL: u32 = 2000;
-/// How far (in DIPs) a held handle must move before its account row is dragged.
-const DRAG_START: f32 = 3.0;
-
-/// Looks for a newer release on a worker thread and, when this copy should take it, downloads,
-/// verifies and swaps it in. `asked`: the user clicked the version in Settings, which installs any
-/// newer release and shows how it went. Otherwise (the regular background check) only a release
-/// whose signed list sets a minimum version above this one is installed: nobody is moved to a new
-/// version until the maintainer makes it mandatory.
-fn start_update(app: &mut App, asked: bool) {
-    if app.ui.updates == Updates::Off {
-        return;
-    }
-    if asked {
-        app.update_asked = true;
-        app.ui.updates = Updates::Checking;
-        app.ui.error = None;
-        flyout::refresh(app);
-    }
-    let Some(exe) = install::exe() else { return };
-    if app.updating {
-        return;
-    }
-    app.updating = true;
-    let after = app.updated_to.unwrap_or_else(update::Version::current);
-    let skip = if asked { None } else { app.not_required };
-    let main = app.main.0 as usize;
-    std::thread::spawn(move || {
-        let result = (|| {
-            // github.com says which release is latest; the API is read only for one not seen yet.
-            if !update::latest_version()?.is_some_and(|v| v > after && Some(v) != skip) {
-                return Ok(Found::Nothing);
-            }
-            let Some(release) = update::check(after)? else { return Ok(Found::Nothing) };
-            let sums = update::signed_sums(&release)?;
-            if !asked && !update::signed_minimum(&sums).is_some_and(|m| after < m) {
-                return Ok(Found::Optional(release.version));
-            }
-            let bytes = update::download(&release, &sums)?;
-            update::replace(&exe, &bytes, release.version)?;
-            Ok(Found::Installed(release.version))
-        })();
-        deliver(main, Done::Update(result));
-    });
-}
-
-fn on_update(app: &mut App, result: Result<Found, String>) {
-    app.updating = false;
-    let asked = std::mem::take(&mut app.update_asked);
-    match result {
-        Ok(found) => {
-            match found {
-                Found::Installed(v) => app.updated_to = Some(v),
-                // The click came while a background check was running: check again, as asked.
-                Found::Optional(_) if asked => return start_update(app, true),
-                Found::Optional(v) => app.not_required = Some(v),
-                Found::Nothing => {}
-            }
-            if app.updated_to.is_some() {
-                // Asked for: restart now, back into Settings' panel. Otherwise once nobody is using it.
-                return if asked { restart(app, true) } else { restart_when_idle(app) };
-            }
-            if asked {
-                app.ui.updates = Updates::UpToDate;
-            }
-        }
-        // A failed background check (offline, GitHub busy) is simply tried again next time.
-        Err(e) => {
-            if asked {
-                app.ui.updates = Updates::Idle;
-                if flyout::open(app) && app.ui.view == View::Settings {
-                    app.ui.error = Some(e);
-                }
-            }
-        }
-    }
-    flyout::refresh(app);
-}
-
-/// Nobody is using the app: the panel is closed, no switch is running and no account form is
-/// half filled in (its text survives the panel closing).
-fn idle(app: &App) -> bool {
-    matches!(app.win, Win::Hidden { .. }) && app.ui.busy.is_none() && !matches!(app.ui.view, View::Form(_))
-}
-
-fn restart_when_idle(app: &mut App) {
-    if idle(app) {
-        restart(app, false);
-    } else {
-        unsafe { SetTimer(Some(app.main), T_RESTART, RESTART_POLL, None) };
-    }
-}
-
-/// Starts the updated copy (showing its panel when `open`) and quits this one.
-fn restart(app: &mut App, open: bool) {
-    let Some(exe) = install::exe() else { return };
-    let me = unsafe { GetCurrentProcessId() }.to_string();
-    let mut args = vec!["--updated", me.as_str()];
-    if open {
-        args.push("--open");
-    }
-    match std::process::Command::new(&exe).args(&args).spawn() {
-        Ok(_) => quit(app),
-        Err(_) => {
-            app.updated_to = None;
-            app.ui.updates = Updates::Idle;
-            app.ui.error = Some("AccountSwitcher was updated. Quit and start it again to finish.".into());
-            flyout::refresh(app);
-        }
-    }
-}
-
 fn act(app: &mut App, a: Act) {
     if !matches!(a, Act::Remove) {
         if let Some(f) = app.ui.form_mut() {
@@ -664,7 +528,7 @@ fn act(app: &mut App, a: Act) {
             app.ui.focus = Some(a);
             form::sync_focus(app);
         }
-        Act::CheckUpdates => start_update(app, true),
+        Act::CheckUpdates => updating::start(app, true),
     }
 }
 
@@ -706,7 +570,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     let next = DONE.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
                     match next {
                         Some(Done::Switched(done)) => with(|a| on_switched(a, done)),
-                        Some(Done::Update(done)) => with(|a| on_update(a, done)),
+                        Some(Done::Update(done)) => with(|a| updating::on_done(a, done)),
                         Some(Done::Deceive(done)) => with(|a| on_deceive_checked(a, done)),
                         None => break,
                     };
@@ -737,21 +601,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 if wparam.0 == tray::T_PROMOTE && with(tray::try_promote).unwrap_or(true) {
                     let _ = KillTimer(Some(hwnd), tray::T_PROMOTE);
                 }
-                if wparam.0 == T_UPDATE {
-                    SetTimer(Some(hwnd), T_UPDATE, check_every(), None);
-                    with(|a| start_update(a, false));
-                }
-                if wparam.0 == T_RESTART {
-                    let waiting = with(|a| {
-                        if a.updated_to.is_some() && idle(a) {
-                            restart(a, false);
-                        }
-                        a.updated_to.is_some()
-                    });
-                    if waiting != Some(true) {
-                        let _ = KillTimer(Some(hwnd), T_RESTART);
-                    }
-                }
+                updating::on_timer(hwnd, wparam.0);
                 LRESULT(0)
             }
             WM_SETTINGCHANGE => {
@@ -1268,7 +1118,7 @@ fn main() {
         theme::load_choices(&mut ui);
         let (light, accent) = theme::read_system();
         ui.system_accent = accent;
-        if updates_offered() {
+        if updating::offered() {
             ui.updates = Updates::Idle;
         }
         let theme = theme::theme_for(&ui, light);
@@ -1316,10 +1166,8 @@ fn main() {
         APP.with(|c| *c.borrow_mut() = Some(app));
         with(tray::add);
         tray::first_run_setup(main);
-        if updates_offered() {
-            // The first check waits a little, so starting with Windows isn't slowed by it.
-            let first = if profile::name().is_some() { 1000 } else { 30_000 };
-            SetTimer(Some(main), T_UPDATE, first, None);
+        if updating::offered() {
+            updating::schedule(main);
         }
         if flag("--open") {
             with(flyout::show);
