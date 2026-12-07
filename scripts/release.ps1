@@ -151,7 +151,7 @@ cargo test --quiet
 if ($LASTEXITCODE -ne 0) { throw 'The tests failed.' }
 
 Step 'Building the release'
-cargo build --release --bin accountswitcher
+Invoke-ReleaseBuild
 if ($LASTEXITCODE -ne 0) { throw 'The release build failed.' }
 $dist = Join-Path $root 'dist'
 if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }

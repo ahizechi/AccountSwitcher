@@ -37,3 +37,23 @@ if (-not $env:ACCOUNTSWITCHER_VCVARS_LOADED) {
     }
     $env:ACCOUNTSWITCHER_VCVARS_LOADED = '1'
 }
+
+# Builds the release exe without this PC's folders in it. Rust records source paths for panic
+# messages, so without remapping the exe would carry where cargo keeps downloaded crates (and the
+# user's profile folder, when cargo lives under it). The flags go in through a --config file, which
+# adds them to .cargo/config.toml's rustflags rather than replacing them.
+function Invoke-ReleaseBuild {
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+    $project = Split-Path $PSScriptRoot -Parent
+    # When several prefixes match, rustc uses the last one: the most specific comes last.
+    $maps = [ordered]@{ $env:USERPROFILE = '~'; $project = '.'; $rustupHome = 'rustup'; $cargoHome = 'cargo' }
+    $flags = foreach ($from in $maps.Keys) {
+        $flag = "--remap-path-prefix=$([IO.Path]::GetFullPath($from).TrimEnd('\'))=$($maps[$from])"
+        '"' + $flag.Replace('\', '\\').Replace('"', '\"') + '"'
+    }
+    $config = Join-Path $project 'target\release-paths.toml'
+    New-Item -ItemType Directory -Force (Split-Path $config) | Out-Null
+    [IO.File]::WriteAllText($config, "[target.x86_64-pc-windows-msvc]`nrustflags = [$($flags -join ', ')]`n")
+    cargo build --release --bin accountswitcher --config $config
+}

@@ -4,6 +4,10 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- The download no longer contains the folder paths of the PC it was built on.
+
 ## [0.2.2] - 2026-12-07
 
 ### Added

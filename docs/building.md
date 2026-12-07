@@ -5,8 +5,11 @@ In PowerShell, from the project folder:
 
 ```powershell
 . .\scripts\env.ps1
-cargo build --release
+Invoke-ReleaseBuild
 ```
+
+`Invoke-ReleaseBuild` (from `env.ps1`) is `cargo build --release` with your own folders (cargo's crate cache, your
+user profile) replaced by short names in the paths Rust stores in the exe.
 
 `target\release\accountswitcher.exe` installs itself to `%LOCALAPPDATA%\Programs\AccountSwitcher` when run. Start it
 with `--portable` to run it where it is instead (a portable copy doesn't update itself).

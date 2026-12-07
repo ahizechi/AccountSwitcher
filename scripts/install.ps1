@@ -6,7 +6,7 @@
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 . .\scripts\env.ps1
-cargo build --release --bin accountswitcher
+Invoke-ReleaseBuild
 if ($LASTEXITCODE -ne 0) { throw 'release build failed' }
 $dest = Join-Path $env:LOCALAPPDATA 'Programs\AccountSwitcher'
 $exe = Join-Path $dest 'accountswitcher.exe'
@@ -41,6 +41,14 @@ $ie4uinit = Join-Path $env:SystemRoot 'System32\ie4uinit.exe'
 # -show refreshes the shell's icons; -ClearIconCache drops the cached copies Task Manager and Start
 # keep showing after an icon change. Neither restarts Explorer or opens a window.
 if (Test-Path $ie4uinit) { & $ie4uinit -show; & $ie4uinit -ClearIconCache }
-$started = Start-Process -FilePath $exe -PassThru
+# Started by Explorer, as Windows starts it, so it isn't tied to this shell or whatever runs it
+# (a terminal or tool that ends its child processes when it closes would take the app with it).
+& (Join-Path $env:SystemRoot 'explorer.exe') $exe
+$started = $null
+for ($i = 0; $i -lt 20 -and -not $started; $i++) {
+    Start-Sleep -Milliseconds 250
+    $started = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq $exe } | Select-Object -First 1
+}
+if (-not $started) { throw "Installed $exe, but it didn't start. Start it from the Start menu or the folder." }
 Write-Host "Installed $exe ($([math]::Round((Get-Item $exe).Length / 1KB)) KB), running as PID $($started.Id)"
-Write-Host "Stop it with: Stop-Process -Id $($started.Id)   (or Quit AccountSwitcher in its panel)"
+Write-Host "Quit it from its panel (Quit), or: Stop-Process -Id $($started.Id)"
