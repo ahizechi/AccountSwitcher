@@ -4,6 +4,8 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 
 - **Appear offline with Deceive** in Settings. If you use [Deceive](https://github.com/molenzwiebel/Deceive) to
@@ -68,7 +70,8 @@ What changed in each version of AccountSwitcher, newest first.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ahizechi/AccountSwitcher/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/ahizechi/AccountSwitcher/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/ahizechi/AccountSwitcher/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/ahizechi/AccountSwitcher/compare/v0.1.2...v0.1.3
