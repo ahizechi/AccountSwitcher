@@ -36,21 +36,23 @@ the clock.
 - **Change or remove an account:** click the pencil next to it.
 - **Reorder accounts:** drag an account by the dotted handle at the end of its row. With the keyboard, move to an
   account and press **Alt+Up** or **Alt+Down**. The order is kept.
-- **Settings:** choose a light or dark look and a colour, hide usernames (handy when streaming), and choose whether
-  it starts with Windows.
+- **Settings:** choose a light or dark look and a colour, then tick or untick:
+  - **Usernames:** show each account's Riot username. Untick it to hide them, which is handy when streaming.
+  - **Ask to close games:** ask before closing a running game. Unticked, switching closes it straight away.
+  - **Startup:** start AccountSwitcher with Windows.
 - **Appear offline:** if you use [Deceive](https://github.com/molenzwiebel/Deceive), tick **Deceive** under
   **Actions** and choose `Deceive.exe` the first time. Each switch then starts the Riot Client through Deceive, so you
-  stay offline; untick it to switch online. AccountSwitcher remembers Deceive, so you only choose it once. When you
-  choose it, AccountSwitcher checks it against Deceive's official releases on GitHub (this needs an internet
-  connection) and keeps its own copy, which it checks again before every switch. After you update Deceive, choose
-  the new one under **Deceive** in Settings. If Deceive is running but the box is unticked, switching stops and tells
-  you, so you aren't signed in online. Deceive is a separate program that you download yourself, and it shows its
-  own messages.
+  stay offline. Untick it to switch online.
+  - You only choose Deceive once; AccountSwitcher remembers it. After you update Deceive, choose the new one under
+    **Deceive** in Settings.
+  - Only an official Deceive is accepted. When you choose it, it's checked against Deceive's releases on GitHub
+    (this needs an internet connection), and AccountSwitcher keeps its own copy, checked again before every switch.
+  - If Deceive is running but the box is unticked, switching stops and tells you, so you aren't signed in online.
+  - Deceive is a separate program that you download yourself, and it shows its own messages.
 
 Good to know:
 
-- Switching closes any Riot game that's running, without asking. Tick **Ask to close games** in Settings if
-  you'd rather be asked first.
+- Switching closes any Riot game that's running, without asking, unless **Ask to close games** is ticked.
 - If Riot asks for anything after your password, such as a captcha or a verification code, you complete it yourself.
 - **Stay signed in** is always left unticked, so the next person to open the Riot Client isn't signed in as you.
 
@@ -71,6 +73,8 @@ doesn't collect anything about you.
    If you used Deceive with it, do the same for `%LOCALAPPDATA%\AccountSwitcher`, which holds its copy of Deceive.
 3. To remove your saved accounts too: open **Credential Manager** from the Start menu, choose **Windows
    Credentials**, and remove the entries starting with `AccountSwitcher:`.
+4. To remove its settings: press **Win + R**, type `regedit`, press Enter, go to
+   `HKEY_CURRENT_USER\Software\AccountSwitcher` and delete that key.
 
 ## Questions and problems
 
