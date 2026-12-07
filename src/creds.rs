@@ -263,8 +263,7 @@ impl Store {
     }
 }
 
-// The one check that isn't end-to-end: what is left in Windows' buffer after listing can't be seen
-// from outside the process.
+// unit: what is left in Windows' buffer after listing can't be seen from outside the process.
 #[cfg(test)]
 mod tests {
     use super::*;
