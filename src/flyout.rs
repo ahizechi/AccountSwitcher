@@ -118,7 +118,6 @@ fn place(app: &mut App, show: bool) {
         if from == 0.0 {
             app.ui.motion.start(panel::Anim::Lift as u32, 1.0, 0.0, now, LIFT_S);
         }
-        app.last_frame = None;
         frame(app, true);
     } else {
         // The window takes its new size in paint, just before drawing: resizing here would let
@@ -147,11 +146,11 @@ fn frame(app: &mut App, show: bool) {
     let (top, lift) = if app.grow_up { (r.bottom - h, lift) } else { (r.top, -lift) };
     app.alpha = alpha;
     let state = (r.left, top + lift, r.right - r.left, h, (alpha * 255.0).round() as u8);
-    if app.last_frame == Some(state) && !show {
+    let now_shown = on_screen(app.panel);
+    if now_shown == Some(state) && !show {
         return;
     }
-    let resized = app.last_frame.is_some_and(|l| (l.1, l.3) != (state.1, state.3));
-    app.last_frame = Some(state);
+    let resized = now_shown.is_some_and(|l| (l.1, l.3) != (state.1, state.3));
     if show {
         app.fx(Fx::Layered(app.panel, true));
     }
@@ -166,6 +165,19 @@ fn frame(app: &mut App, show: bool) {
     app.fx(Fx::Alpha(app.panel, state.4));
     let flags = if show { SWP_SHOWWINDOW } else { SWP_NOZORDER | SWP_NOACTIVATE };
     app.fx(Fx::Place { hwnd: app.panel, topmost: true, x: state.0, y: state.1, w: state.2, h: state.3, flags });
+}
+
+/// Where the window is and how opaque, as Windows has it: left, top, width, height, alpha. None
+/// while it isn't faded by alpha (not shown).
+fn on_screen(hwnd: HWND) -> Option<(i32, i32, i32, i32, u8)> {
+    let mut r = RECT::default();
+    let mut alpha = 0u8;
+    let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+    unsafe {
+        GetWindowRect(hwnd, &mut r).ok()?;
+        GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).ok()?;
+    }
+    flags.contains(LWA_ALPHA).then_some((r.left, r.top, r.right - r.left, r.bottom - r.top, alpha))
 }
 
 /// Reads what the panel shows from the store, Riot's records and the registry.

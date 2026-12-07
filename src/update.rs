@@ -1,14 +1,14 @@
 //! Updates from this app's GitHub releases.
 //!
 //! Every 10 minutes the installed copy asks github.com which release is the latest (where the
-//! "latest release" page redirects to, which costs nothing against the API's limits). Only when
-//! that is newer does it read the release from the API and its `SHA256SUMS.txt`, which must carry a
-//! valid signature from the release key built in here. The list may name a minimum version
+//! "latest release" page redirects to). Only when that is newer does it download the release's
+//! `SHA256SUMS.txt` and its signature, together, from the release's download address; the list must
+//! carry a valid signature from a release key built in here. It may name a minimum version
 //! (`signed_minimum`); only a copy older than that installs the release by itself. Clicking the
-//! version in Settings installs any newer release. Installing means downloading the executable,
-//! checking it against the signed list and the size and digest GitHub reports, checking its
-//! version, and swapping it in beside the running copy, which restarts into it once nobody is
-//! using it.
+//! version in Settings installs any newer release, downloading the executable alongside the list.
+//! Installing means checking the executable against the signed list, checking its version, and
+//! swapping it in beside the running copy, which restarts into it once nobody is using it. None of
+//! this uses GitHub's API, so its limits never stop an update.
 //!
 //! Only `api.github.com`, `github.com` and GitHub's download hosts are contacted, over HTTPS, with
 //! every redirect followed by hand and checked against that list. Nothing about the user is sent.
@@ -40,6 +40,8 @@ const RELEASE_KEYS: &[&str] =
 const MAX_EXE: u64 = 32 * 1024 * 1024;
 const MAX_SUMS: u64 = 64 * 1024;
 const MAX_SIGNATURE: u64 = 1024;
+const SUMS: &str = "SHA256SUMS.txt";
+const SIGNATURE: &str = "SHA256SUMS.txt.sig";
 /// How often the installed copy asks which release is the latest: the longest a mandatory release
 /// takes to arrive.
 pub const CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -76,81 +78,9 @@ impl fmt::Display for Version {
     }
 }
 
-/// GitHub's release description was malformed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Malformed;
-
-/// A newer release with everything needed to install it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Release {
-    pub version: Version,
-    pub page: String,
-    exe: Asset,
-    sums: Asset,
-    signature: Asset,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Asset {
-    name: String,
-    url: String,
-    size: u64,
-    /// GitHub's SHA-256 of the file, lower-case hex (the executable only).
-    sha256: Option<String>,
-}
-
 /// The release file for `version`.
 pub fn exe_name(version: Version) -> String {
     format!("AccountSwitcher-{version}.exe")
-}
-
-fn hex_digest(text: &str) -> Option<String> {
-    let hex = text.strip_prefix("sha256:")?;
-    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
-}
-
-/// Reads GitHub's description of the latest release. Ok(None) when it is not newer than
-/// `current`, is a draft or pre-release, or lacks the signed files; Err when it is malformed.
-pub fn parse_release(text: &str, current: Version) -> Result<Option<Release>, Malformed> {
-    let root = json::parse(text).ok_or(Malformed)?;
-    let tag = root.get("tag_name").and_then(|v| v.str()).ok_or(Malformed)?;
-    let draft = root.get("draft").and_then(|v| v.bool()).ok_or(Malformed)?;
-    let pre = root.get("prerelease").and_then(|v| v.bool()).ok_or(Malformed)?;
-    let page = root.get("html_url").and_then(|v| v.str()).ok_or(Malformed)?;
-    let assets = root.get("assets").ok_or(Malformed)?.array();
-    let version = Version::parse(tag).ok_or(Malformed)?;
-    if page != format!("https://github.com/{REPOSITORY}/releases/tag/{tag}") {
-        return Err(Malformed);
-    }
-    if draft || pre || version <= current {
-        return Ok(None);
-    }
-    let base = format!("https://github.com/{REPOSITORY}/releases/download/{tag}/");
-    // Each file must be listed exactly once, uploaded, at its exact address and within its limit.
-    let find = |name: &str, limit: u64, digest: bool| -> Option<Asset> {
-        let mut found = assets.iter().filter(|a| a.get("name").and_then(|n| n.str()) == Some(name));
-        let a = found.next()?;
-        if found.next().is_some() || a.get("state")?.str()? != "uploaded" {
-            return None;
-        }
-        let url = a.get("browser_download_url")?.str()?;
-        let size = a.get("size")?.u64()?;
-        if url != format!("{base}{name}") || size == 0 || size > limit {
-            return None;
-        }
-        let sha256 = if digest { Some(hex_digest(a.get("digest")?.str()?)?) } else { None };
-        Some(Asset { name: name.to_string(), url: url.to_string(), size, sha256 })
-    };
-    let release = (|| {
-        Some(Release {
-            version,
-            page: page.to_string(),
-            exe: find(&exe_name(version), MAX_EXE, true)?,
-            sums: find("SHA256SUMS.txt", MAX_SUMS, false)?,
-            signature: find("SHA256SUMS.txt.sig", MAX_SIGNATURE, false)?,
-        })
-    })();
-    Ok(release)
 }
 
 /// The hash `sums` lists for `name`: lines of 64 hex digits, a space, a space or `*`, then the
@@ -410,33 +340,28 @@ fn https_get(url: &str, limit: u64, accept_json: bool, follow: bool) -> Result<G
     Err("GitHub redirected too many times. Try again later.".into())
 }
 
-/// A test feed stands in for GitHub: `latest.json` for the release description and the files
-/// themselves, by name.
+/// A test feed stands in for GitHub: `latest.json` names the latest release (`tag_name`), whose
+/// files sit beside it.
 fn feed_get(feed: &Path, url: &str, limit: u64) -> Result<Got, String> {
+    let text = std::fs::read_to_string(feed.join("latest.json")).ok();
+    let tag = text.and_then(|t| json::parse(&t)?.get("tag_name")?.str().map(str::to_string));
+    let Some(tag) = tag else { return Ok(Got::Status(404)) };
     if url == format!("https://github.com/{REPOSITORY}/releases/latest") {
-        let Ok(text) = std::fs::read_to_string(feed.join("latest.json")) else { return Ok(Got::Status(404)) };
-        let tag = json::parse(&text).and_then(|r| r.get("tag_name")?.str().map(str::to_string));
-        let tag = tag.ok_or("The test feed's latest.json has no tag_name.")?;
         return Ok(Got::Redirect(format!("https://github.com/{REPOSITORY}/releases/tag/{tag}")));
     }
-    let name = if url == format!("https://api.github.com/repos/{REPOSITORY}/releases/latest") {
-        "latest.json".to_string()
-    } else {
-        let base = format!("https://github.com/{REPOSITORY}/releases/download/");
-        let rest = url.strip_prefix(&base).ok_or("not a release file")?;
-        rest.rsplit('/').next().unwrap_or_default().to_string()
-    };
-    match std::fs::read(feed.join(&name)) {
+    let base = format!("https://github.com/{REPOSITORY}/releases/download/{tag}/");
+    let Some(name) = url.strip_prefix(&base) else { return Ok(Got::Status(404)) };
+    match std::fs::read(feed.join(name)) {
         Ok(b) if b.len() as u64 <= limit => Ok(Got::Body(b)),
         Ok(_) => Err("GitHub sent more than expected, so the update was stopped.".into()),
         Err(_) => Ok(Got::Status(404)),
     }
 }
 
-fn get(url: &str, limit: u64, accept_json: bool) -> Result<Got, String> {
+fn get(url: &str, limit: u64) -> Result<Got, String> {
     match profile::update_feed() {
         Some(feed) => feed_get(&feed, url, limit),
-        None => https_get(url, limit, accept_json, true),
+        None => https_get(url, limit, false, true),
     }
 }
 
@@ -469,26 +394,15 @@ pub fn latest_version() -> Result<Option<Version>, String> {
     }
 }
 
-/// Asks GitHub for the latest release. Ok(None) when there is nothing newer to install.
-pub fn check(after: Version) -> Result<Option<Release>, String> {
-    let url = format!("https://api.github.com/repos/{REPOSITORY}/releases/latest");
-    match get(&url, 1024 * 1024, true)? {
-        Got::Status(404) => Ok(None),
-        Got::Status(403 | 429) => Err("GitHub is limiting update checks just now. Try again later.".into()),
-        Got::Status(_) | Got::Redirect(_) => {
-            Err("GitHub couldn't say whether there's an update. Try again later.".into())
-        }
-        Got::Body(b) => {
-            let text = String::from_utf8(b).map_err(|_| Malformed).and_then(|t| parse_release(&t, after));
-            text.map_err(|_| "GitHub's update information couldn't be read. Try again later.".into())
-        }
-    }
+/// Where `version`'s release keeps `name`.
+fn release_file(version: Version, name: &str) -> String {
+    format!("https://github.com/{REPOSITORY}/releases/download/v{version}/{name}")
 }
 
-fn fetch(asset: &Asset) -> Result<Vec<u8>, String> {
-    match get(&asset.url, asset.size, false)? {
-        Got::Body(b) if b.len() as u64 == asset.size => Ok(b),
-        Got::Body(_) => Err("The update download was incomplete. Try again.".into()),
+/// One of `version`'s release files, up to `limit` bytes.
+fn fetch(version: Version, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+    match get(&release_file(version, name), limit)? {
+        Got::Body(b) => Ok(b),
         Got::Status(_) | Got::Redirect(_) => Err("GitHub couldn't provide the update. Try again later.".into()),
     }
 }
@@ -497,28 +411,50 @@ fn unverified() -> String {
     "The update couldn't be verified, so it wasn't installed.".to_string()
 }
 
-/// The release's `SHA256SUMS.txt`, once its signature matches a trusted key.
-pub fn signed_sums(release: &Release) -> Result<String, String> {
-    let sums = fetch(&release.sums)?;
-    let signature = String::from_utf8(fetch(&release.signature)?).map_err(|_| unverified())?;
+/// `sums` once `signature` matches a trusted key.
+fn verified_sums(sums: Vec<u8>, signature: Vec<u8>) -> Result<String, String> {
+    let signature = String::from_utf8(signature).map_err(|_| unverified())?;
     if !trusted_keys().iter().any(|k| verify_signature(&sums, &signature, k)) {
         return Err(unverified());
     }
     String::from_utf8(sums).map_err(|_| unverified())
 }
 
-/// Downloads the release's executable and returns it once it matches `sums` (from `signed_sums`)
-/// and GitHub's digest.
-pub fn download(release: &Release, sums: &str) -> Result<Vec<u8>, String> {
-    let listed = signed_hash(sums, &release.exe.name).ok_or_else(unverified)?;
-    if release.exe.sha256.as_deref() != Some(listed.as_str()) {
-        return Err(unverified());
-    }
-    let exe = fetch(&release.exe)?;
+/// `exe` once its SHA-256 is the one `sums` lists for `version`'s executable.
+fn verified_exe(version: Version, sums: &str, exe: Vec<u8>) -> Result<Vec<u8>, String> {
+    let listed = signed_hash(sums, &exe_name(version)).ok_or_else(unverified)?;
     if sha256(&exe).map(|h| hex(&h)).as_deref() != Some(listed.as_str()) {
         return Err(unverified());
     }
     Ok(exe)
+}
+
+/// `version`'s `SHA256SUMS.txt`, once its signature matches a trusted key. Both files download at
+/// once.
+pub fn signed_sums(version: Version) -> Result<String, String> {
+    let (sums, signature) = std::thread::scope(|s| {
+        let signature = s.spawn(|| fetch(version, SIGNATURE, MAX_SIGNATURE));
+        (fetch(version, SUMS, MAX_SUMS), signature.join().unwrap_or_else(|_| Err(unverified())))
+    });
+    verified_sums(sums?, signature?)
+}
+
+/// `version`'s executable, once it matches `sums` (from `signed_sums`).
+pub fn download(version: Version, sums: &str) -> Result<Vec<u8>, String> {
+    verified_exe(version, sums, fetch(version, &exe_name(version), MAX_EXE)?)
+}
+
+/// `version`'s executable and its signed list, all three files downloading at once; Ok once the
+/// list's signature and the executable's hash check out.
+pub fn download_release(version: Version) -> Result<Vec<u8>, String> {
+    let (sums, signature, exe) = std::thread::scope(|s| {
+        let signature = s.spawn(|| fetch(version, SIGNATURE, MAX_SIGNATURE));
+        let exe = s.spawn(|| fetch(version, &exe_name(version), MAX_EXE));
+        let failed = |_| Err(unverified());
+        (fetch(version, SUMS, MAX_SUMS), signature.join().unwrap_or_else(failed), exe.join().unwrap_or_else(failed))
+    });
+    let sums = verified_sums(sums?, signature?)?;
+    verified_exe(version, &sums, exe?)
 }
 
 /// The file version in an executable's version resource.

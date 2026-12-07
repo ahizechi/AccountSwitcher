@@ -5,21 +5,15 @@
 //! that way, so they never see or change the user's accounts and settings.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
 
-fn env_name() -> Option<String> {
+/// The test profile's name, or None for the real app.
+pub fn name() -> Option<String> {
     if !cfg!(debug_assertions) {
         return None;
     }
     let name = std::env::var("ACCOUNTSWITCHER_PROFILE").ok()?;
     let plain = (1..=40).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     plain.then_some(name)
-}
-
-/// The test profile's name, or None for the real app.
-pub fn name() -> Option<&'static str> {
-    static NAME: OnceLock<Option<String>> = OnceLock::new();
-    NAME.get_or_init(env_name).as_deref()
 }
 
 /// A test folder given in `var`, only under a test profile.

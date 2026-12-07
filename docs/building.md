@@ -29,13 +29,14 @@ feeds, so they never touch your own and nothing appears on screen. They never co
   `HKEY_CURRENT_USER\Software\AccountSwitcher`.
 - The Riot Client's location comes from Riot's install records in `%ProgramData%\Riot Games`. Sign-in uses Windows UI
   Automation (the interface screen readers use); no keystrokes are sent.
-- Updates come from this repository's latest GitHub release. Every 10 minutes the app reads where
-  `github.com/<repo>/releases/latest` redirects (this doesn't count against the GitHub API's limit); only when that
-  tag is newer does it ask the API for the release. `SHA256SUMS.txt` must carry a valid ECDSA P-256 signature from a
-  key built into the app. The app installs the release by itself only when that signed list names a minimum version
+- Updates come from this repository's latest GitHub release, without GitHub's API. Every 10 minutes the app reads
+  where `github.com/<repo>/releases/latest` redirects; only when that tag is newer does it download the release's
+  `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` together. The list must carry a valid ECDSA P-256 signature from a key
+  built into the app. The app installs the release by itself only when that signed list names a minimum version
   above the one running (`release.ps1 -Mandatory` sets it, and later releases keep it); clicking the version in
-  Settings installs any newer release. The download must match its SHA-256 in the list and GitHub's digest. The new
-  file is swapped in at once and the app restarts into it when its panel is closed and it isn't signing in.
+  Settings installs any newer release, downloading the executable alongside the list. The executable must match its
+  SHA-256 in the list. The new file is swapped in at once and the app restarts into it when its panel is closed and
+  it isn't signing in.
 
 ## Releases
 

@@ -19,10 +19,10 @@ const RESTART_POLL: u32 = 2000;
 
 /// What an update check found.
 pub enum Found {
-    /// Nothing newer (or only a release already seen and not required).
+    /// Nothing newer.
     Nothing,
     /// A newer release this copy isn't required to install; only asking installs it.
-    Optional(update::Version),
+    Optional,
     /// A release now in place on disk.
     Installed(update::Version),
 }
@@ -63,22 +63,22 @@ pub fn start(app: &mut App, asked: bool) {
     }
     app.updating = true;
     let after = app.updated_to.unwrap_or_else(update::Version::current);
-    let skip = if asked { None } else { app.not_required };
     let main = app.main.0 as usize;
     std::thread::spawn(move || {
         let result = (|| {
-            // github.com says which release is latest; the API is read only for one not seen yet.
-            if !update::latest_version()?.is_some_and(|v| v > after && Some(v) != skip) {
-                return Ok(Found::Nothing);
-            }
-            let Some(release) = update::check(after)? else { return Ok(Found::Nothing) };
-            let sums = update::signed_sums(&release)?;
-            if !asked && !update::signed_minimum(&sums).is_some_and(|m| after < m) {
-                return Ok(Found::Optional(release.version));
-            }
-            let bytes = update::download(&release, &sums)?;
-            update::replace(&exe, &bytes, release.version)?;
-            Ok(Found::Installed(release.version))
+            let Some(latest) = update::latest_version()?.filter(|v| *v > after) else { return Ok(Found::Nothing) };
+            let bytes = if asked {
+                update::download_release(latest)?
+            } else {
+                // The executable is downloaded only once the signed list says this copy must update.
+                let sums = update::signed_sums(latest)?;
+                if !update::signed_minimum(&sums).is_some_and(|m| after < m) {
+                    return Ok(Found::Optional);
+                }
+                update::download(latest, &sums)?
+            };
+            update::replace(&exe, &bytes, latest)?;
+            Ok(Found::Installed(latest))
         })();
         deliver(main, Done::Update(result));
     });
@@ -92,9 +92,8 @@ pub fn on_done(app: &mut App, result: Result<Found, String>) {
             match found {
                 Found::Installed(v) => app.updated_to = Some(v),
                 // The click came while a background check was running: check again, as asked.
-                Found::Optional(_) if asked => return start(app, true),
-                Found::Optional(v) => app.not_required = Some(v),
-                Found::Nothing => {}
+                Found::Optional if asked => return start(app, true),
+                Found::Optional | Found::Nothing => {}
             }
             if app.updated_to.is_some() {
                 // Asked for: restart now, back into Settings' panel. Otherwise once nobody is using it.

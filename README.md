@@ -9,7 +9,7 @@ Client and signs you in, so you don't have to type a username and password again
 League of Legends or Teamfight Tactics for you once you're in.
 
 <p>
-  <img src="docs/flyout.png" height="376" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked, each with an edit pencil and a drag handle; Add account, Deceive (a tick box), Settings, and a choice of game to open: None, VAL, LOL or TFT">
+  <img src="docs/flyout.png" height="376" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked, each with an edit pencil and a drag handle; Add account, Deceive (a tick box), Settings, and a choice of what opens after sign-in: Client, VAL, LOL or TFT">
   <img src="docs/settings.png" height="376" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
 </p>
 
@@ -31,8 +31,8 @@ the clock.
 - **Add an account:** click **Add account**, give it a nickname you'll recognise (like "Main" or "Smurf"), then
   enter its Riot username and password.
 - **Switch:** click an account. AccountSwitcher signs you in to it. The green dot shows the account you used last.
-- **Open a game straight away:** under **Open**, pick **VAL**, **LOL** or **TFT** before you click an account.
-  Pick **None** to stop at the Riot Client.
+- **Open a game straight away:** at the bottom, pick **VAL**, **LOL** or **TFT** before you click an account.
+  Pick **Client** to stop at the Riot Client.
 - **Change or remove an account:** click the pencil next to it.
 - **Reorder accounts:** drag an account by the dotted handle at the end of its row. With the keyboard, move to an
   account and press **Alt+Up** or **Alt+Down**. The order is kept.
@@ -40,8 +40,8 @@ the clock.
   - **Usernames:** show each account's Riot username. Untick it to hide them, which is handy when streaming.
   - **Ask to close games:** ask before closing a running game. Unticked, switching closes it straight away.
   - **Startup:** start AccountSwitcher with Windows.
-- **Appear offline:** if you use [Deceive](https://github.com/molenzwiebel/Deceive), tick **Deceive** under
-  **Actions** and choose `Deceive.exe` the first time. Each switch then starts the Riot Client through Deceive, so you
+- **Appear offline:** if you use [Deceive](https://github.com/molenzwiebel/Deceive), tick **Deceive** and choose
+  `Deceive.exe` the first time. Each switch then starts the Riot Client through Deceive, so you
   stay offline. Untick it to switch online.
   - You only choose Deceive once; AccountSwitcher remembers it. After you update Deceive, choose the new one under
     **Deceive** in Settings.

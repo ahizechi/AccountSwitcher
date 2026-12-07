@@ -566,7 +566,7 @@ fn lists_saved_accounts_and_the_launch_choices() {
         .filter(|c| c.1.starts_with("Launch after sign-in: "))
         .map(|c| (c.1, c.3 & STATE_SELECTED != 0))
         .collect();
-    let want = ["None", "VALORANT", "League of Legends", "Teamfight Tactics"];
+    let want = ["Client", "VALORANT", "League of Legends", "Teamfight Tactics"];
     assert_eq!(launch.len(), want.len());
     for ((name, on), w) in launch.iter().zip(want) {
         assert_eq!(name, &format!("Launch after sign-in: {w}"));
@@ -730,7 +730,7 @@ fn asks_before_closing_a_game_when_set_to() {
     h.launch(&["--open"]);
     h.press("Sign in to Daily");
     assert!(wait(5, || h.view().as_deref() == Some("Close the game and switch")));
-    assert_eq!(h.status(), "Signing in to \u{201C}Daily\u{201D} closes it first.");
+    assert_eq!(h.status(), "Close VALORANT?");
     assert!(!game.wait(Duration::ZERO), "nothing closes before the answer");
     h.press("Cancel");
     assert!(wait(5, || h.view().as_deref() == Some("AccountSwitcher")));
@@ -923,7 +923,7 @@ fn switching_through_deceive_starts_the_client_through_it() {
             "LoL --game-patchline live",
             "--launch-product=league_of_legends --launch-patchline=live --allow-direct-launch",
         ),
-        ("Sign in to Daily", Some("None"), "RiotClient", ""),
+        ("Sign in to Daily", Some("Client"), "RiotClient", ""),
     ];
     for (i, (account, game, args, launch)) in rounds.iter().enumerate() {
         if i > 0 {
@@ -1459,8 +1459,9 @@ fn build_as(v: Version) -> Vec<u8> {
     exe
 }
 
-/// A release feed in `dir`, as GitHub would describe it, signed by `key`. `minimum`: the version
-/// its signed list says every older copy must update from (release.ps1 -Mandatory sets it to `v`).
+/// A release feed in `dir`: `v` as the latest release, with its files signed by `key`. `minimum`:
+/// the version its signed list says every older copy must update from (release.ps1 -Mandatory sets
+/// it to `v`).
 fn publish(dir: &Path, v: Version, exe: &[u8], key: &Key, minimum: Option<Version>) {
     std::fs::create_dir_all(dir).unwrap();
     let name = update::exe_name(v);
@@ -1469,27 +1470,10 @@ fn publish(dir: &Path, v: Version, exe: &[u8], key: &Key, minimum: Option<Versio
     if let Some(m) = minimum {
         sums += &format!("{}{m}\n", update::MINIMUM_LINE);
     }
-    let sig = key.sign(sums.as_bytes()) + "\n";
     std::fs::write(dir.join(&name), exe).unwrap();
     std::fs::write(dir.join("SHA256SUMS.txt"), &sums).unwrap();
-    std::fs::write(dir.join("SHA256SUMS.txt.sig"), &sig).unwrap();
-    let base = format!("https://github.com/{}/releases/download/v{v}/", update::REPOSITORY);
-    let asset = |n: &str, size: usize, digest: Option<&str>| {
-        let d = digest.map(|d| format!(", \"digest\": \"sha256:{d}\"")).unwrap_or_default();
-        format!(
-            "{{\"name\": {}, \"state\": \"uploaded\", \"size\": {size}, \"browser_download_url\": {}{d}}}",
-            js(n),
-            js(&format!("{base}{n}"))
-        )
-    };
-    let json = format!(
-        "{{\"tag_name\": \"v{v}\", \"draft\": false, \"prerelease\": false, \"html_url\": \"https://github.com/{}/releases/tag/v{v}\", \"assets\": [{}, {}, {}]}}",
-        update::REPOSITORY,
-        asset(&name, exe.len(), Some(&hash)),
-        asset("SHA256SUMS.txt", sums.len(), None),
-        asset("SHA256SUMS.txt.sig", sig.len(), None),
-    );
-    std::fs::write(dir.join("latest.json"), json).unwrap();
+    std::fs::write(dir.join("SHA256SUMS.txt.sig"), key.sign(sums.as_bytes()) + "\n").unwrap();
+    std::fs::write(dir.join("latest.json"), format!("{{\"tag_name\": \"v{v}\"}}")).unwrap();
 }
 
 fn next(v: Version) -> Version {

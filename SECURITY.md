@@ -31,5 +31,5 @@ The things that matter most:
 
 Relevant code: passwords in `src/creds.rs`, `src/signin.rs` and `src/form.rs`; updates in `src/update.rs`,
 `src/install.rs` and `scripts/release.ps1`; closing programs in `src/procs.rs`, `src/switch.rs` and `src/riot.rs`.
-The update signature is ECDSA P-256 over `SHA256SUMS.txt`; the file's SHA-256 must match that list and GitHub's
-digest, and every address, including redirects, must be GitHub's.
+The update signature is ECDSA P-256 over `SHA256SUMS.txt`; the file's SHA-256 must match that list, and every
+address, including redirects, must be GitHub's.

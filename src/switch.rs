@@ -139,15 +139,12 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
     if !procs::close(&game_procs, GAME_GRACE) {
         return Err(format!("{names_of_games} didn't close, so the account wasn't switched."));
     }
-    // A Deceive left from an earlier switch would stop a new one at its "close the Riot Client?"
-    // question, or attach itself to the new client. It keeps nothing worth saving.
-    if let Some(d) = deceive {
-        if !procs::close(&deceive_procs(&d.exe), Duration::ZERO) {
-            return Err("Deceive didn't close, so the account wasn't switched.".into());
-        }
-    }
-    // The client keeps no unsaved work, and closing its window only hides it in the tray.
-    if !procs::close(&procs::find(riot::CLIENT_EXES, &dir), Duration::ZERO) {
+    // The client keeps no unsaved work, and closing its window only hides it in the tray. A Deceive
+    // left from an earlier switch would stop a new one at its "close the Riot Client?" question, or
+    // attach itself to the new client; it keeps nothing worth saving either. Both end together.
+    let mut stale = procs::find(riot::CLIENT_EXES, &dir);
+    stale.extend(deceive.map(|d| deceive_procs(&d.exe)).unwrap_or_default());
+    if !procs::close(&stale, Duration::ZERO) {
         return Err("The Riot Client didn't close, so the account wasn't switched.".into());
     }
     let starter = match &through {

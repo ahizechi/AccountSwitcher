@@ -52,16 +52,14 @@ pub enum Unusable {
 pub struct Held(#[allow(dead_code)] File);
 
 /// Checks the program the player chose and keeps a copy of it. Asks GitHub, so it runs on a
-/// worker thread.
+/// worker thread; GitHub's list downloads while the file is read and hashed.
 pub fn adopt(chosen: &Path) -> Result<Chosen, String> {
-    let is_program = chosen.is_absolute()
-        && chosen.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-        && chosen.is_file()
-        && is_deceive_product(chosen);
-    let name = chosen.file_name().filter(|_| is_program).ok_or(NOT_DECEIVE)?;
-    let bytes = read_limited(chosen).ok_or(NOT_DECEIVE)?;
-    let sha256 = update::hex(&update::sha256(&bytes).ok_or(NOT_DECEIVE)?);
-    if !official_digests()?.contains(&sha256) {
+    let (local, official) = std::thread::scope(|s| {
+        let official = s.spawn(official_digests);
+        (read_deceive(chosen), official.join().unwrap_or_else(|_| Err(OFFLINE.into())))
+    });
+    let (name, bytes, sha256) = local.ok_or(NOT_DECEIVE)?;
+    if !official?.contains(&sha256) {
         return Err(NOT_OFFICIAL.into());
     }
     // The bytes just checked are the ones copied, so nothing can change in between.
@@ -111,6 +109,18 @@ pub fn verify(exe: &Path, sha256: &str) -> Result<Held, Unusable> {
         return Err(Unusable::Changed);
     }
     Ok(Held(file))
+}
+
+/// The chosen file's name, bytes and SHA-256 (lower-case hex), when it is a Deceive program.
+fn read_deceive(chosen: &Path) -> Option<(&std::ffi::OsStr, Vec<u8>, String)> {
+    let is_program = chosen.is_absolute()
+        && chosen.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        && chosen.is_file()
+        && is_deceive_product(chosen);
+    let name = chosen.file_name().filter(|_| is_program)?;
+    let bytes = read_limited(chosen)?;
+    let sha256 = update::hex(&update::sha256(&bytes)?);
+    Some((name, bytes, sha256))
 }
 
 fn read_limited(path: &Path) -> Option<Vec<u8>> {

@@ -217,9 +217,6 @@ pub struct App {
     pick_asked: bool,
     /// It was asked for from Settings, which opens again after it (else the account list).
     pick_from_settings: bool,
-    /// The latest release, once a background check has found this copy isn't required to install
-    /// it; later background checks then skip reading it again.
-    not_required: Option<update::Version>,
     // The window's own motion (flyout.rs).
     /// Where the window is heading: the content's full size beside the tray icon.
     target: RECT,
@@ -227,7 +224,6 @@ pub struct App {
     /// The window grows and shrinks upwards (taskbar below), keeping its bottom edge still.
     grow_up: bool,
     alpha: f32,
-    last_frame: Option<(i32, i32, i32, i32, u8)>,
     page_was_moving: bool,
     /// The last paint waited for the screen to refresh and asked for the next frame.
     paced: bool,
@@ -1150,7 +1146,6 @@ fn main() {
             updating: false,
             update_asked: false,
             updated_to: None,
-            not_required: None,
             picking: false,
             pick_asked: false,
             pick_from_settings: false,
@@ -1158,7 +1153,6 @@ fn main() {
             target_scale: 1.0,
             grow_up: true,
             alpha: 1.0,
-            last_frame: None,
             page_was_moving: false,
             paced: false,
             effects: Vec::new(),

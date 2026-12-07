@@ -22,7 +22,7 @@ const FOOT_BTN_Y: f32 = 8.0;
 const FOOT_BTN_H: f32 = 28.0;
 const FOOT_RIGHT: f32 = WIDTH - EDGE;
 
-/// How a footer button looks. All of them follow the "Open:" choices: 12 px text, quiet until
+/// How a footer button looks. All of them follow the game choices: 12 px text, quiet until
 /// hovered, and one raised pill for what matters most.
 #[derive(Clone, Copy, PartialEq)]
 enum Btn {
@@ -540,7 +540,7 @@ impl Ui {
         }
         match &self.view {
             View::Form(f) => f.error.clone(),
-            View::Confirm { nickname, games, count } => Some(confirm_text(nickname, games, *count).1),
+            View::Confirm { games, .. } => Some(confirm_text(games)),
             View::Main | View::Settings if self.deceive_checking => Some(DECEIVE_CHECKING.into()),
             View::Main | View::Settings => self.busy.as_ref().map(|n| format!("Signing in to {n}")),
         }
@@ -597,7 +597,7 @@ impl Ui {
         let h = match &self.view {
             View::Main => main_view(&mut c, self),
             View::Settings => settings_view(&mut c, self),
-            View::Confirm { nickname, games, count } => confirm_view(&mut c, nickname, games, *count),
+            View::Confirm { games, .. } => confirm_view(&mut c, games),
             View::Form(f) => form_view(&mut c, self, f),
         };
         self.motion = motion;
@@ -642,16 +642,15 @@ impl Ui {
     }
 }
 
-/// The confirm view's title and sentence.
-fn confirm_text(nickname: &str, games: &str, count: usize) -> (String, String) {
-    let it = if count > 1 { "them" } else { "it" };
-    (format!("Close {games}?"), format!("Signing in to \u{201C}{nickname}\u{201D} closes {it} first."))
+/// The confirm view's question.
+fn confirm_text(games: &str) -> String {
+    format!("Close {games}?")
 }
 
 /// What each moving value is, as a `Motion` key.
 #[derive(Clone, Copy)]
 pub enum Anim {
-    /// The "Open:" pill.
+    /// The chosen game's pill.
     Launch = 1,
     /// The theme pill.
     Appearance = 2,
@@ -686,11 +685,13 @@ const K_STARTUP: u32 = Anim::Startup as u32;
 const K_DECEIVE: u32 = Anim::Deceive as u32;
 
 /// Shown while a chosen Deceive is checked with GitHub.
-const DECEIVE_CHECKING: &str = "Checking Deceive with GitHub\u{2026}";
+const DECEIVE_CHECKING: &str = "Checking Deceive\u{2026}";
 
-/// Where the main view's first account row starts, and the distance from one row to the next.
-pub const ROWS_TOP: f32 = 30.0;
+/// Where the main view's first account row starts (level with the other views' first row), and
+/// the distance from one row to the next.
+pub const ROWS_TOP: f32 = 6.0;
 pub const ROW_PITCH: f32 = 40.0;
+const ROW_H: f32 = 38.0;
 
 /// The motion key of the account row for `nickname`, so a row glides to a new place even when its
 /// index changes.
@@ -936,8 +937,8 @@ impl Cv<'_, '_> {
         14.0
     }
 
-    /// A quiet section heading in the list ("Accounts", "Actions"); returns the space it takes.
-    fn section(&self, s: &str, y: f32) -> f32 {
+    /// A text box's label above it; returns the space it takes.
+    fn field_label(&self, s: &str, y: f32) -> f32 {
         self.text(s, Font::Tiny, rect(EDGE, y, WIDTH - 2.0 * EDGE, 20.0), self.t.faint, Align::Left, true);
         22.0
     }
@@ -1089,29 +1090,33 @@ impl Cv<'_, '_> {
         h
     }
 
-    /// The strip along the foot: "Open:" and the games to pick from. The highlight slides to
-    /// the chosen one. Returns its height.
+    /// The strip along the foot: what opens after sign-in, the Riot Client alone or a game, across
+    /// its whole width. The highlight slides to the chosen one. Returns its height.
     fn footer(&mut self, y: f32, ui: &Ui) -> f32 {
-        let t = *self.t;
         let h = self.footer_band(y);
-        self.text("Open:", Font::Small, rect(EDGE, y, 120.0, h), t.muted, Align::Left, true);
-        let mut items = vec![("None", "Launch after sign-in: None".to_string(), Act::Launch(0), ui.launch.is_none())];
+        let client = "Launch after sign-in: Client".to_string();
+        let mut items = vec![("Client", client, Act::Launch(0), ui.launch.is_none())];
         for (i, (short, full, id)) in LAUNCH_TARGETS.iter().enumerate() {
             let on = ui.launch.as_deref() == Some(*id);
             items.push((short, format!("Launch after sign-in: {full}"), Act::Launch(i + 1), on));
         }
-        self.pills(y + FOOT_BTN_Y, K_LAUNCH, &items);
+        self.pills(y + FOOT_BTN_Y, K_LAUNCH, &items, true);
         h
     }
 
-    /// A row of short choices ending at the right edge, `top` their top. The raised highlight
-    /// glides to the chosen one. Each item is its label, its spoken name, its action and whether
-    /// it is chosen.
-    fn pills(&mut self, top: f32, key: u32, items: &[(&str, String, Act, bool)]) {
+    /// A row of short choices ending at the right edge, `top` their top; `across` spreads them
+    /// evenly over the whole width. The raised highlight glides to the chosen one. Each item is its
+    /// label, its spoken name, its action and whether it is chosen.
+    fn pills(&mut self, top: f32, key: u32, items: &[(&str, String, Act, bool)], across: bool) {
         let t = *self.t;
-        let widths: Vec<f32> = items.iter().map(|i| self.measure(i.0, Font::Label, 200.0).0 + 18.0).collect();
         let gap = 2.0;
-        let mut x = FOOT_RIGHT - widths.iter().sum::<f32>() - gap * (items.len() - 1) as f32;
+        let gaps = gap * (items.len() - 1) as f32;
+        let widths: Vec<f32> = if across {
+            vec![(FOOT_RIGHT - EDGE - gaps) / items.len() as f32; items.len()]
+        } else {
+            items.iter().map(|i| self.measure(i.0, Font::Label, 200.0).0 + 18.0).collect()
+        };
+        let mut x = FOOT_RIGHT - widths.iter().sum::<f32>() - gaps;
         let cells: Vec<D2D_RECT_F> = widths
             .iter()
             .map(|w| {
@@ -1294,7 +1299,6 @@ impl Cv<'_, '_> {
 
 fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
     let t = *c.t;
-    c.section("Accounts", 8.0);
     // Each row glides to its place: rows make room under one being dragged, and settle after.
     let (from, target) = (ui.drag.map(|d| d.from), ui.drag_target());
     for (i, a) in ui.accounts.iter().enumerate() {
@@ -1316,9 +1320,12 @@ fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
         c.fill(row, 8.0, t.raised, 1.0);
         c.account(top, f, &ui.accounts[f], ui);
     }
-    let mut y = ROWS_TOP + ui.accounts.len() as f32 * ROW_PITCH;
-    y += 8.0;
-    y += c.section("Actions", y);
+    // The accounts, then a rule (as between Settings' groups), then the actions.
+    let mut y = ROWS_TOP;
+    if !ui.accounts.is_empty() {
+        y += ui.accounts.len() as f32 * ROW_PITCH - (ROW_PITCH - ROW_H);
+        y += c.divider(y);
+    }
     y += c.action(y, "Add account", Act::Add, |c, x, y, ink| c.plus(x, y, ink)) + 2.0;
     y += c.check_action(y, K_DECEIVE, "Deceive", ui.deceive, Act::Deceive) + 2.0;
     y += c.action(y, "Settings", Act::Settings, |c, x, y, ink| c.gear(x, y, ink));
@@ -1341,7 +1348,7 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
         .map(|(i, n)| (*n, format!("Theme: {n}"), Act::Appearance(i), ui.appearance == i))
         .collect();
     let h = c.labelled(y, "Theme");
-    c.pills(y + (h - FOOT_BTN_H) / 2.0, K_APPEARANCE, &items);
+    c.pills(y + (h - FOOT_BTN_H) / 2.0, K_APPEARANCE, &items, false);
     y += h + 2.0;
     let h = c.labelled(y, "Accent");
     c.swatches(y, ui);
@@ -1361,12 +1368,10 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
     y + c.settings_footer(y, &ui.updates)
 }
 
-fn confirm_view(c: &mut Cv, nickname: &str, games: &str, count: usize) -> f32 {
+fn confirm_view(c: &mut Cv, games: &str) -> f32 {
     let t = *c.t;
-    let (title, text) = confirm_text(nickname, games, count);
     let mut y = 16.0;
-    y += c.para(&title, Font::BodyMedium, EDGE, y, WIDTH - 2.0 * EDGE, t.text) + 4.0;
-    y += c.para(&text, Font::Body, EDGE, y, WIDTH - 2.0 * EDGE, t.muted) + 16.0;
+    y += c.para(&confirm_text(games), Font::BodyMedium, EDGE, y, WIDTH - 2.0 * EDGE, t.text) + 16.0;
     c.footer_band(y);
     c.buttons(
         y,
@@ -1383,7 +1388,7 @@ fn form_view(c: &mut Cv, ui: &Ui, f: &Form) -> f32 {
     let mut y = c.back_row(if f.editing.is_some() { "Edit account" } else { "Add account" });
     for i in 0..FIELD_NAMES.len() {
         let label = field_name(i, f.editing.is_some());
-        y += c.section(label, y);
+        y += c.field_label(label, y);
         let r = rect(EDGE, y, WIDTH - 2.0 * EDGE, FIELD_H);
         c.fill(r, 9.0, t.track, 1.0);
         // A soft ring outside a crisp edge, like the focus ring on a web input. On Tab it fades

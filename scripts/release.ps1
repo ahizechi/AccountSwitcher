@@ -211,7 +211,7 @@ Step 'Uploading a draft, checking it and publishing it'
 $files = @($exe, $sumsPath, $sigPath)
 Publish-GitHubRelease -Repo $repo -Tag $tag -Title "AccountSwitcher $version" -Files $files -NotesFile $NotesFile -VerifyTag
 
-Step 'Reading the release back as the app does (no sign-in)'
+Step 'Checking the public release (no sign-in)'
 Test-PublicRelease -Repo $repo -Tag $tag -Files $files
 Write-Host ''
 Write-Host "Released: https://github.com/$repo/releases/tag/$tag"
