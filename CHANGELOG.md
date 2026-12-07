@@ -4,6 +4,20 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **Reorder your accounts.** Drag an account by the dotted handle at the end of its row, or move to it and press
+  **Alt+Up** or **Alt+Down**. The order is kept, also when you rename an account; new accounts go at the end.
+
+### Changed
+
+- **Appear offline with Deceive** is now a box called **Deceive** under **Actions** on the main panel, so it's one
+  click to switch offline or online. Deceive is remembered: you choose `Deceive.exe` once, not every time you
+  tick the box. To use a newer Deceive, choose it under **Deceive** in Settings.
+
+- Settings has shorter names and check boxes in place of switches: **Usernames**, **Ask to close games** and
+  **Startup**.
+
 ## [0.2.1] - 2026-12-07
 
 ### Changed

@@ -39,6 +39,8 @@ pub enum Act {
     /// Sign in to the account at this index of `Ui::accounts`.
     Switch(usize),
     Edit(usize),
+    /// The handle that drags the account at this index to another place (Alt+Up/Down moves it too).
+    Grip(usize),
     Add,
     /// 0: open nothing after sign-in; n: the game at index n - 1 of `riot::LAUNCH_TARGETS`.
     Launch(usize),
@@ -51,8 +53,10 @@ pub enum Act {
     /// Show the Riot usernames in the account list.
     Usernames,
     Startup,
-    /// Start the Riot Client through Deceive (turning it on asks for the program first).
+    /// Start the Riot Client through Deceive (the first time asks for the program).
     Deceive,
+    /// Choose the Deceive program (Settings), for a newer one or a moved one.
+    ChooseDeceive,
     Quit,
     /// Close the running game and sign in (the confirm view).
     Confirm,
@@ -72,6 +76,7 @@ impl Act {
         match self {
             Act::Switch(i) => 10_000 + i as i32,
             Act::Edit(i) => 20_000 + i as i32,
+            Act::Grip(i) => 30_000 + i as i32,
             Act::Launch(i) => 1_000 + i as i32,
             Act::Field(i) => 100 + i as i32,
             Act::Appearance(i) => 200 + i as i32,
@@ -89,6 +94,7 @@ impl Act {
             Act::Settings => 10,
             Act::CheckUpdates => 12,
             Act::Deceive => 13,
+            Act::ChooseDeceive => 14,
         }
     }
 }
@@ -328,7 +334,7 @@ pub struct Control {
 
 pub struct Ui {
     pub view: View,
-    /// Saved accounts, sorted by nickname ignoring case.
+    /// Saved accounts, in the order the player arranged them (new ones last).
     pub accounts: Vec<Account>,
     /// The account last switched to.
     pub last: Option<String>,
@@ -339,12 +345,16 @@ pub struct Ui {
     pub ask: bool,
     /// Start the Riot Client through Deceive.
     pub deceive: bool,
-    /// AccountSwitcher's copy of the Deceive program chosen in Settings, kept while Deceive is off.
+    /// AccountSwitcher's copy of the Deceive program the player chose, kept while Deceive is off.
     pub deceive_path: Option<String>,
     /// That copy's SHA-256, lower-case hex.
     pub deceive_sha256: Option<String>,
     /// A chosen Deceive is being checked with GitHub.
     pub deceive_checking: bool,
+    /// An account row being dragged, once the pointer has moved far enough with the button down.
+    pub drag: Option<Drag>,
+    /// Where the mouse button went down, in panel coordinates before scrolling.
+    pub press_y: f32,
     pub show_usernames: bool,
     pub startup: bool,
     /// An index of `APPEARANCES`.
@@ -392,6 +402,8 @@ impl Ui {
             deceive_path: None,
             deceive_sha256: None,
             deceive_checking: false,
+            drag: None,
+            press_y: 0.0,
             show_usernames: true,
             startup: false,
             appearance: 0,
@@ -483,6 +495,29 @@ impl Ui {
         self.reveal_focus();
     }
 
+    /// Where the dragged account would land: an index of `accounts`.
+    pub fn drag_target(&self) -> Option<usize> {
+        let d = self.drag?;
+        let last = self.accounts.len().checked_sub(1)?;
+        let slot = ((d.y - d.grab - ROWS_TOP) / ROW_PITCH).round().max(0.0) as usize;
+        Some(slot.min(last))
+    }
+
+    /// The top of the dragged row as drawn: under the pointer, kept within the list.
+    pub fn drag_top(&self) -> Option<f32> {
+        let d = self.drag?;
+        let last = self.accounts.len().checked_sub(1)? as f32;
+        Some((d.y - d.grab).clamp(ROWS_TOP, ROWS_TOP + last * ROW_PITCH))
+    }
+
+    /// Lets the account at `index` glide from `from_top` to its own place (after a drop).
+    pub fn land_row(&mut self, index: usize, from_top: f32, now: i64) {
+        if let Some(a) = self.accounts.get(index) {
+            let key = row_key(&a.nickname);
+            self.motion.start(key, from_top, ROWS_TOP + index as f32 * ROW_PITCH, now, MOTION_S);
+        }
+    }
+
     pub fn scroll_by(&mut self, delta: f32) {
         self.scroll = (self.scroll + delta).clamp(0.0, (self.content_height - self.viewport).max(0.0));
     }
@@ -506,7 +541,7 @@ impl Ui {
         match &self.view {
             View::Form(f) => f.error.clone(),
             View::Confirm { nickname, games, count } => Some(confirm_text(nickname, games, *count).1),
-            View::Settings if self.deceive_checking => Some(DECEIVE_CHECKING.into()),
+            View::Main | View::Settings if self.deceive_checking => Some(DECEIVE_CHECKING.into()),
             View::Main | View::Settings => self.busy.as_ref().map(|n| format!("Signing in to {n}")),
         }
     }
@@ -628,6 +663,8 @@ pub enum Anim {
     Deceive = 13,
     /// Focus ring of text box n: this plus n.
     Focus = 20,
+    /// An account row's place in the list: this plus a hash of its nickname (`row_key`).
+    Row = 1 << 22,
     /// The window's height, opacity and rise as it opens.
     Height = 900,
     Alpha = 901,
@@ -648,8 +685,30 @@ const K_USERNAMES: u32 = Anim::Usernames as u32;
 const K_STARTUP: u32 = Anim::Startup as u32;
 const K_DECEIVE: u32 = Anim::Deceive as u32;
 
-/// Shown in Settings while a chosen Deceive is checked with GitHub.
+/// Shown while a chosen Deceive is checked with GitHub.
 const DECEIVE_CHECKING: &str = "Checking Deceive with GitHub\u{2026}";
+
+/// Where the main view's first account row starts, and the distance from one row to the next.
+pub const ROWS_TOP: f32 = 30.0;
+pub const ROW_PITCH: f32 = 40.0;
+
+/// The motion key of the account row for `nickname`, so a row glides to a new place even when its
+/// index changes.
+pub fn row_key(nickname: &str) -> u32 {
+    let hash = nickname.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    Anim::Row as u32 + (hash & ((1 << 22) - 1))
+}
+
+/// An account row being dragged to another place in the list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drag {
+    /// The row's index in `Ui::accounts`.
+    pub from: usize,
+    /// The pointer, in panel coordinates before scrolling.
+    pub y: f32,
+    /// How far below the row's top the pointer picked it up.
+    pub grab: f32,
+}
 
 /// Canvas: draws when painting, always measures and records hit areas.
 struct Cv<'a, 'b> {
@@ -672,6 +731,11 @@ impl Cv<'_, '_> {
     fn fill(&self, r: D2D_RECT_F, radius: f32, c: Rgb, a: f32) {
         if let Some(p) = self.p {
             p.fill(r, radius, c, a);
+        }
+    }
+    fn stroke(&self, r: D2D_RECT_F, radius: f32, c: Rgb, a: f32, width: f32) {
+        if let Some(p) = self.p {
+            p.stroke(r, radius, c, a, width);
         }
     }
     fn shadow(&self, r: D2D_RECT_F, radius: f32) {
@@ -829,9 +893,9 @@ impl Cv<'_, '_> {
         r.right
     }
 
-    /// A settings row with a switch, laid out like the main view's list rows; the knob slides and
-    /// the track fades to the accent. Returns its height.
-    fn toggle(&mut self, y: f32, key: u32, title: &str, on: bool, act: Act) -> f32 {
+    /// A settings row that is on or off: its label on the left, a check box on the right. Returns
+    /// its height.
+    fn check_row(&mut self, y: f32, key: u32, label: &str, on: bool, act: Act) -> f32 {
         let t = *self.t;
         let h = 38.0;
         let row = rect(LIST_X, y, LIST_W, h);
@@ -839,15 +903,29 @@ impl Cv<'_, '_> {
         if k > 0.0 {
             self.fill(row, 8.0, t.hover, k);
         }
-        self.line(title, Font::Body, rect(EDGE, y, WIDTH - 2.0 * EDGE - 48.0, h), t.text, Align::Left);
-        let k = self.anim(key, if on { 1.0 } else { 0.0 });
-        let sw = rect(WIDTH - EDGE - 36.0, y + h / 2.0 - 10.0, 36.0, 20.0);
-        self.fill(sw, 10.0, t.off.mix(t.accent, k), 1.0);
-        let knob = rect(sw.left + 2.0 + 16.0 * k, sw.top + 2.0, 16.0, 16.0);
-        self.shadow(knob, 8.0);
-        self.fill(knob, 8.0, Rgb(0xFFFFFF), 1.0);
-        self.control(row, act, || title.into(), ControlKind::Toggle(on), true, None);
+        self.line(label, Font::Body, rect(EDGE, y, WIDTH - 2.0 * EDGE - 48.0, h), t.text, Align::Left);
+        self.check_box(WIDTH - EDGE - 7.5, y + h / 2.0, key, on, k);
+        self.control(row, act, || label.into(), ControlKind::Toggle(on), true, None);
         h
+    }
+
+    /// A 15 px check box centred on (cx, cy): green with a tick when on, an outline when off,
+    /// fading between the two. `k` is how far the row is hovered.
+    fn check_box(&mut self, cx: f32, cy: f32, key: u32, on: bool, k: f32) {
+        let t = *self.t;
+        let filled = self.motion.fade_for(key, if on { 1.0 } else { 0.0 }, self.now, MOTION_S);
+        let b = rect(cx - 7.5, cy - 7.5, 15.0, 15.0);
+        if filled < 1.0 {
+            self.stroke(rect(b.left + 0.75, b.top + 0.75, 13.5, 13.5), 3.5, t.muted.mix(t.text, k), 1.0 - filled, 1.5);
+        }
+        if filled > 0.0 {
+            self.fill(b, 4.0, t.live, filled);
+            // The panel's own background makes the tick: dark on the bright green of the dark
+            // theme, white on the deeper green of the light one.
+            if filled > 0.5 {
+                self.lines(&[(cx - 3.6, cy + 0.2), (cx - 1.1, cy + 2.8), (cx + 3.8, cy - 2.6)], t.bg, 1.8);
+            }
+        }
     }
 
     /// A thin rule between groups of rows; returns the space it takes.
@@ -892,7 +970,8 @@ impl Cv<'_, '_> {
         }
         self.dot(LIST_X + 12.0, y + h / 2.0, 4.0, if last { t.live } else { t.off }, 1.0);
 
-        let edit = rect(LIST_X + LIST_W - 33.0, y + 5.0, 28.0, 28.0);
+        let grip = rect(LIST_X + LIST_W - 24.0, y + 5.0, 20.0, 28.0);
+        let edit = rect(grip.left - 30.0, y + 5.0, 28.0, 28.0);
         let status = if signing_in {
             "Signing in\u{2026}"
         } else if last {
@@ -938,6 +1017,15 @@ impl Cv<'_, '_> {
         self.icon_button(edit, Act::Edit(i), format!("Edit {name}"), t.raised, rest, |c, x, y, ink| {
             c.pencil(x, y, ink)
         });
+        // The handle: two columns of three dots. Held, it carries the row; it never signs in.
+        let on_grip = self.hover_t(Act::Grip(i));
+        let held = self.pressed == Some(Act::Grip(i));
+        let ink = if held { t.text } else { rest.mix(t.text, on_grip) };
+        let (gx, gy) = center(grip);
+        for (dx, dy) in [(-2.5, -5.0), (2.5, -5.0), (-2.5, 0.0), (2.5, 0.0), (-2.5, 5.0), (2.5, 5.0)] {
+            self.dot(gx + dx, gy + dy, 1.4, ink, 1.0);
+        }
+        self.control(grip, Act::Grip(i), || format!("Move {name}"), ControlKind::Button, !busy, None);
         h
     }
 
@@ -965,6 +1053,39 @@ impl Cv<'_, '_> {
         icon(self, LIST_X + 16.0, y + h / 2.0, t.muted.mix(t.text, k));
         self.line(label, Font::Body, rect(LIST_X + 34.0, y, LIST_W - 42.0, h), t.text, Align::Left);
         self.control(row, act, || name.into(), ControlKind::Button, true, None);
+        h
+    }
+
+    /// An action that is on or off, in the list beside the others: a box in the icon's place,
+    /// green with a tick when on and empty when off. Returns its height.
+    fn check_action(&mut self, y: f32, key: u32, label: &str, on: bool, act: Act) -> f32 {
+        let t = *self.t;
+        let h = 34.0;
+        let row = rect(LIST_X, y, LIST_W, h);
+        let k = self.hover_t(act);
+        if k > 0.0 {
+            self.fill(row, 8.0, t.hover, k);
+        }
+        self.check_box(LIST_X + 16.0, y + h / 2.0, key, on, k);
+        self.line(label, Font::Body, rect(LIST_X + 34.0, y, LIST_W - 42.0, h), t.text, Align::Left);
+        self.control(row, act, || label.into(), ControlKind::Toggle(on), true, None);
+        h
+    }
+
+    /// A settings row that opens something: its name on the left, what clicking does on the right.
+    /// Returns its height.
+    fn open_row(&mut self, y: f32, title: &str, verb: &str, name: &str, value: &str, act: Act) -> f32 {
+        let t = *self.t;
+        let h = 38.0;
+        let row = rect(LIST_X, y, LIST_W, h);
+        let k = self.hover_t(act);
+        if k > 0.0 {
+            self.fill(row, 8.0, t.hover, k);
+        }
+        self.line(title, Font::Body, rect(EDGE, y, WIDTH - 2.0 * EDGE - 110.0, h), t.text, Align::Left);
+        let vy = y + self.baseline_shift(Font::Label, Font::Body);
+        self.line(verb, Font::Label, rect(WIDTH - EDGE - 110.0, vy, 110.0, h), t.muted.mix(t.text, k), Align::Right);
+        self.control(row, act, || name.into(), ControlKind::Button, true, Some(value));
         h
     }
 
@@ -1172,16 +1293,39 @@ impl Cv<'_, '_> {
 }
 
 fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
-    let mut y = 8.0;
-    y += c.section("Accounts", y);
+    let t = *c.t;
+    c.section("Accounts", 8.0);
+    // Each row glides to its place: rows make room under one being dragged, and settle after.
+    let (from, target) = (ui.drag.map(|d| d.from), ui.drag_target());
     for (i, a) in ui.accounts.iter().enumerate() {
-        y += c.account(y, i, a, ui) + 2.0;
+        if Some(i) == from {
+            continue;
+        }
+        let slot = match (from, target) {
+            (Some(f), Some(to)) if f < i && i <= to => i - 1,
+            (Some(f), Some(to)) if to <= i && i < f => i + 1,
+            _ => i,
+        };
+        let y = c.anim(row_key(&a.nickname), ROWS_TOP + slot as f32 * ROW_PITCH);
+        c.account(y, i, a, ui);
     }
+    // The dragged row rides above the others, under the pointer.
+    if let (Some(f), Some(top)) = (from, ui.drag_top()) {
+        let row = rect(LIST_X, top, LIST_W, 38.0);
+        c.shadow(row, 8.0);
+        c.fill(row, 8.0, t.raised, 1.0);
+        c.account(top, f, &ui.accounts[f], ui);
+    }
+    let mut y = ROWS_TOP + ui.accounts.len() as f32 * ROW_PITCH;
     y += 8.0;
     y += c.section("Actions", y);
     y += c.action(y, "Add account", Act::Add, |c, x, y, ink| c.plus(x, y, ink)) + 2.0;
+    y += c.check_action(y, K_DECEIVE, "Deceive", ui.deceive, Act::Deceive) + 2.0;
     y += c.action(y, "Settings", Act::Settings, |c, x, y, ink| c.gear(x, y, ink));
     y += 6.0;
+    if ui.deceive_checking {
+        y += 2.0 + c.para(DECEIVE_CHECKING, Font::Small, EDGE, y + 2.0, WIDTH - 2.0 * EDGE, t.muted) + 4.0;
+    }
     y += c.error(y, &ui.error);
     y + c.footer(y, ui)
 }
@@ -1203,10 +1347,12 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
     c.swatches(y, ui);
     y += h;
     y += c.divider(y);
-    y += c.toggle(y, K_USERNAMES, "Show usernames", ui.show_usernames, Act::Usernames) + 2.0;
-    y += c.toggle(y, K_ASK, "Ask before closing a game", ui.ask, Act::Ask) + 2.0;
-    y += c.toggle(y, K_DECEIVE, "Appear offline with Deceive", ui.deceive, Act::Deceive) + 2.0;
-    y += c.toggle(y, K_STARTUP, "Start with Windows", ui.startup, Act::Startup);
+    y += c.check_row(y, K_USERNAMES, "Usernames", ui.show_usernames, Act::Usernames) + 2.0;
+    y += c.check_row(y, K_ASK, "Ask to close games", ui.ask, Act::Ask) + 2.0;
+    y += c.check_row(y, K_STARTUP, "Startup", ui.startup, Act::Startup) + 2.0;
+    let chosen = ui.deceive_path.is_some();
+    let (verb, value) = if chosen { ("Change\u{2026}", "Chosen") } else { ("Choose\u{2026}", "Not chosen") };
+    y += c.open_row(y, "Deceive", verb, "Choose Deceive", value, Act::ChooseDeceive);
     y += 6.0;
     if ui.deceive_checking {
         y += 2.0 + c.para(DECEIVE_CHECKING, Font::Small, EDGE, y + 2.0, WIDTH - 2.0 * EDGE, c.t.muted) + 4.0;

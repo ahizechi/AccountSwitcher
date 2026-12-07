@@ -115,13 +115,9 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
     let through = match deceive {
         Some(d) if d.on => {
             held = Some(deceive::verify(&d.exe, &d.sha256).map_err(|e| match e {
-                Unusable::Missing => {
-                    "Couldn't find Deceive. Turn \"Appear offline with Deceive\" off and on in \
-                    Settings to choose it again."
-                }
+                Unusable::Missing => "Couldn't find Deceive. Choose it again in Settings.",
                 Unusable::Changed => {
-                    "Deceive has changed since you chose it, so it wasn't started. Turn \"Appear \
-                    offline with Deceive\" off and on in Settings to choose it again."
+                    "Deceive has changed since you chose it, so it wasn't started. Choose it again in Settings."
                 }
             })?);
             let args = riot::deceive_args(launch).ok_or("Deceive can't open the chosen game.")?;
@@ -129,8 +125,8 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
         }
         _ => {
             if other_deceive_running(deceive.map(|d| d.exe.as_path())) {
-                return Err("Deceive is running, and switching would show you online. Turn on \"Appear offline \
-                    with Deceive\" in Settings, or close Deceive first."
+                return Err("Deceive is running, and switching would show you online. Tick Deceive, or close it \
+                    first."
                     .into());
             }
             None

@@ -9,8 +9,8 @@ Client and signs you in, so you don't have to type a username and password again
 League of Legends or Teamfight Tactics for you once you're in.
 
 <p>
-  <img src="docs/flyout.png" width="320" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked, Add account, Settings, and a choice of game to open: None, VAL, LOL or TFT">
-  <img src="docs/settings.png" width="320" alt="AccountSwitcher settings: theme, accent colour, Show usernames, Ask before closing a game, Appear offline with Deceive, Start with Windows, the version number and Quit">
+  <img src="docs/flyout.png" width="320" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked, each with an edit pencil and a drag handle; Add account, Deceive (a tick box), Settings, and a choice of game to open: None, VAL, LOL or TFT">
+  <img src="docs/settings.png" width="320" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
 </p>
 
 ## Download
@@ -34,19 +34,22 @@ the clock.
 - **Open a game straight away:** under **Open**, pick **VAL**, **LOL** or **TFT** before you click an account.
   Pick **None** to stop at the Riot Client.
 - **Change or remove an account:** click the pencil next to it.
+- **Reorder accounts:** drag an account by the dotted handle at the end of its row. With the keyboard, move to an
+  account and press **Alt+Up** or **Alt+Down**. The order is kept.
 - **Settings:** choose a light or dark look and a colour, hide usernames (handy when streaming), and choose whether
   it starts with Windows.
-- **Appear offline:** if you use [Deceive](https://github.com/molenzwiebel/Deceive), turn on **Appear offline with
-  Deceive** in Settings and choose `Deceive.exe`. Each switch then starts the Riot Client through Deceive, so you
-  stay offline. When you choose it, AccountSwitcher checks it against Deceive's official releases on GitHub (this
-  needs an internet connection) and keeps its own copy, which it checks again before every switch. After you update
-  Deceive, turn the setting off and on again and choose the new one. If Deceive is running but the setting is off,
-  switching stops and tells you, so you aren't signed in online. Deceive is a separate program that you download
-  yourself, and it shows its own messages.
+- **Appear offline:** if you use [Deceive](https://github.com/molenzwiebel/Deceive), tick **Deceive** under
+  **Actions** and choose `Deceive.exe` the first time. Each switch then starts the Riot Client through Deceive, so you
+  stay offline; untick it to switch online. AccountSwitcher remembers Deceive, so you only choose it once. When you
+  choose it, AccountSwitcher checks it against Deceive's official releases on GitHub (this needs an internet
+  connection) and keeps its own copy, which it checks again before every switch. After you update Deceive, choose
+  the new one under **Deceive** in Settings. If Deceive is running but the box is unticked, switching stops and tells
+  you, so you aren't signed in online. Deceive is a separate program that you download yourself, and it shows its
+  own messages.
 
 Good to know:
 
-- Switching closes any Riot game that's running, without asking. Turn on **Ask before closing a game** in Settings if
+- Switching closes any Riot game that's running, without asking. Tick **Ask to close games** in Settings if
   you'd rather be asked first.
 - If Riot asks for anything after your password, such as a captcha or a verification code, you complete it yourself.
 - **Stay signed in** is always left unticked, so the next person to open the Riot Client isn't signed in as you.
@@ -63,7 +66,7 @@ doesn't collect anything about you.
 
 ## Uninstall
 
-1. Open AccountSwitcher, go to **Settings**, turn off **Start with Windows**, then click **Quit**.
+1. Open AccountSwitcher, go to **Settings**, untick **Startup**, then click **Quit**.
 2. Press **Win + R**, paste `%LOCALAPPDATA%\Programs\AccountSwitcher`, press Enter, and delete the folder that opens.
    If you used Deceive with it, do the same for `%LOCALAPPDATA%\AccountSwitcher`, which holds its copy of Deceive.
 3. To remove your saved accounts too: open **Credential Manager** from the Start menu, choose **Windows

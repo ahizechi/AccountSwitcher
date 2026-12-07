@@ -214,6 +214,10 @@ pub fn save(app: &mut App) {
             if old.is_some() && old == prefs::get_string(prefs::LAST_ACCOUNT) {
                 prefs::set_string(prefs::LAST_ACCOUNT, &nickname);
             }
+            // A renamed account keeps its place in the list.
+            if let (Some(o), Some(order)) = (&old, prefs::get_string(prefs::ACCOUNT_ORDER)) {
+                prefs::set_string(prefs::ACCOUNT_ORDER, &accounts::renamed_in_order(&order, o, &nickname));
+            }
             close(app);
         }
         Err(e) => show_error(app, e),
@@ -233,6 +237,9 @@ pub fn remove(app: &mut App) {
         Ok(()) => {
             if prefs::get_string(prefs::LAST_ACCOUNT).as_deref() == Some(name.as_str()) {
                 prefs::set_string(prefs::LAST_ACCOUNT, "");
+            }
+            if let Some(order) = prefs::get_string(prefs::ACCOUNT_ORDER) {
+                prefs::set_string(prefs::ACCOUNT_ORDER, &accounts::removed_from_order(&order, &name));
             }
             close(app);
         }

@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::flyout::panel_scale;
-use crate::panel::{Control, ControlKind};
+use crate::panel::{Act, Control, ControlKind};
 use crate::{with, App};
 
 pub const WM_ACCESS_ACTION: u32 = WM_APP + 4;
@@ -170,8 +170,15 @@ impl IAccessible_Impl for Panel_Impl {
     fn get_accHelpTopic(&self, _: *mut BSTR, _: &VARIANT) -> Result<i32> {
         no_value()
     }
-    fn get_accKeyboardShortcut(&self, _: &VARIANT) -> Result<BSTR> {
-        no_value()
+    fn get_accKeyboardShortcut(&self, child: &VARIANT) -> Result<BSTR> {
+        if i32::try_from(child)? == 0 {
+            return no_value();
+        }
+        // An account's handle is dragged with the mouse; from the keyboard, these move it.
+        self.control(child, |_, control| match control.action {
+            Act::Grip(_) => Ok(BSTR::from("Alt+Up, Alt+Down")),
+            _ => no_value(),
+        })
     }
     fn accFocus(&self) -> Result<VARIANT> {
         self.app(|app| {

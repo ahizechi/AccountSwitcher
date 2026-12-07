@@ -83,3 +83,31 @@ pub fn validate(
         _ => Ok(()),
     }
 }
+
+/// Puts `items` in the order the player arranged them: `order` holds one nickname per line (case
+/// ignored). Accounts it doesn't name, such as ones added since, follow in the order given.
+pub fn ordered<T>(mut items: Vec<T>, order: &str, name: impl Fn(&T) -> &str) -> Vec<T> {
+    let saved: Vec<String> = order.lines().map(str::to_lowercase).collect();
+    items.sort_by_cached_key(|i| {
+        let n = name(i).to_lowercase();
+        saved.iter().position(|s| *s == n).unwrap_or(usize::MAX)
+    });
+    items
+}
+
+/// The saved form of an arrangement: one nickname per line (nicknames can't contain line breaks).
+pub fn order_text<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    names.into_iter().collect::<Vec<_>>().join("\n")
+}
+
+/// `order` without `name`, so an account added later under that name goes at the end.
+pub fn removed_from_order(order: &str, name: &str) -> String {
+    let name = name.to_lowercase();
+    order_text(order.lines().filter(|l| l.to_lowercase() != name))
+}
+
+/// `order` with `old` renamed to `new`, so a renamed account keeps its place.
+pub fn renamed_in_order(order: &str, old: &str, new: &str) -> String {
+    let old = old.to_lowercase();
+    order_text(order.lines().map(|l| if l.to_lowercase() == old { new } else { l }))
+}

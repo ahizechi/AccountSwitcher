@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 
 use crate::gfx::{Gfx, Paint, Rgb, Theme};
-use crate::panel::{Account, Act, Form, Ui, Updates, View, WIDTH};
+use crate::panel::{Account, Act, Drag, Form, Ui, Updates, View, ROWS_TOP, ROW_PITCH, WIDTH};
 
 fn account(nickname: &str, username: &str) -> Account {
     Account { nickname: nickname.into(), username: username.into() }
@@ -162,64 +162,65 @@ pub fn run(dir: &str) {
     shots.push(("17-settings-checking", u, light, 1.0));
 
     let deceive = r"C:\Users\someone\AppData\Local\AccountSwitcher\Deceive\25dc5427affed66a\Deceive.exe";
-    let mut u = sample();
-    u.view = View::Settings;
+    let chosen = |mut u: Ui| {
+        u.deceive_path = Some(deceive.into());
+        u.deceive_sha256 = Some("25dc5427affed66aa38ec1d9103ffa1a47256dab4e698bef32543fbf0cf3d2e5".into());
+        u
+    };
+    let mut u = chosen(sample());
     u.deceive = true;
-    u.deceive_path = Some(deceive.into());
-    shots.push(("18-settings-deceive-on-dark", u, dark, 1.0));
-    let mut u = sample();
-    u.view = View::Settings;
+    shots.push(("18-main-deceive-on-dark", u, dark, 1.0));
+    let mut u = chosen(sample());
     u.appearance = 1;
     u.deceive = true;
-    u.deceive_path = Some(deceive.into());
     u.hover = Some(Act::Deceive);
-    shots.push(("19-settings-deceive-on-light-hover", u, light, 1.0));
+    shots.push(("19-main-deceive-on-light-hover", u, light, 1.0));
     let mut u = sample();
-    u.view = View::Settings;
-    u.error = Some("That isn't Deceive. Choose Deceive.exe.".into());
-    shots.push(("20-settings-not-deceive", u, dark, 1.0));
-    let mut u = sample();
-    u.error = Some(
-        "Deceive is running, and switching would show you online. Turn on \"Appear offline with Deceive\" in \
-        Settings, or close Deceive first."
-            .into(),
-    );
+    u.error = Some(accountswitcher::deceive::NOT_DECEIVE.into());
+    shots.push(("20-main-not-deceive", u, dark, 1.0));
+    let mut u = chosen(sample());
+    u.error = Some("Deceive is running, and switching would show you online. Tick Deceive, or close it first.".into());
     shots.push(("21-main-deceive-running", u, dark, 1.0));
-    let mut u = sample();
-    u.error = Some(
-        "Couldn't find Deceive. Turn \"Appear offline with Deceive\" off and on in Settings to choose it again.".into(),
-    );
-    shots.push(("22-main-deceive-missing", u, dark, 1.0));
-    let mut u = sample();
-    u.view = View::Settings;
+    let mut u = chosen(sample());
     u.deceive = true;
-    u.deceive_path = Some(deceive.into());
-    shots.push(("23-settings-deceive-on-150pct", u, dark, 1.5));
+    u.error = Some("Couldn't find Deceive. Choose it again in Settings.".into());
+    shots.push(("22-main-deceive-missing", u, dark, 1.0));
+    let mut u = chosen(sample());
+    u.deceive = true;
+    shots.push(("23-main-deceive-on-150pct", u, dark, 1.5));
     let mut u = sample();
-    u.view = View::Settings;
     u.deceive_checking = true;
-    shots.push(("24-settings-deceive-checking", u, dark, 1.0));
-    let mut u = sample();
+    shots.push(("24-main-deceive-checking", u, dark, 1.0));
+    let mut u = chosen(sample());
     u.view = View::Settings;
     u.appearance = 1;
-    u.deceive_checking = true;
-    shots.push(("25-settings-deceive-checking-light", u, light, 1.0));
+    u.deceive = true;
+    shots.push(("25-settings-deceive-chosen-light", u, light, 1.0));
     let mut u = sample();
-    u.view = View::Settings;
     u.error = Some(accountswitcher::deceive::NOT_OFFICIAL.into());
-    shots.push(("26-settings-not-official", u, dark, 1.0));
+    shots.push(("26-main-not-official", u, dark, 1.0));
+    let mut u = sample();
+    u.error = Some(accountswitcher::deceive::OFFLINE.into());
+    shots.push(("27-main-github-unreachable", u, dark, 1.0));
+    let mut u = chosen(sample());
+    u.deceive = true;
+    u.error = Some("Deceive has changed since you chose it, so it wasn't started. Choose it again in Settings.".into());
+    shots.push(("28-main-deceive-changed", u, dark, 1.0));
+    // "Daily" picked up and carried most of the way to third place: the rows below make room.
+    let dragging = |mut u: Ui| {
+        u.pressed = Some(Act::Grip(0));
+        u.drag = Some(Drag { from: 0, y: ROWS_TOP + 1.6 * ROW_PITCH + 16.0, grab: 16.0 });
+        u
+    };
+    shots.push(("29-main-dragging", dragging(sample()), dark, 1.0));
+    let mut u = dragging(chosen(sample()));
+    u.appearance = 1;
+    u.deceive = true;
+    shots.push(("30-main-dragging-light", u, light, 1.0));
     let mut u = sample();
     u.view = View::Settings;
-    u.error = Some(accountswitcher::deceive::OFFLINE.into());
-    shots.push(("27-settings-github-unreachable", u, dark, 1.0));
-    let mut u = sample();
-    u.error = Some(
-        "Deceive has changed since you chose it, so it wasn't started. Turn \"Appear offline with Deceive\" off \
-        and on in Settings to choose it again."
-            .into(),
-    );
-    shots.push(("28-main-deceive-changed", u, dark, 1.0));
-
+    u.hover = Some(Act::ChooseDeceive);
+    shots.push(("31-settings-deceive-not-chosen-hover", u, dark, 1.0));
     for (name, mut ui, t, scale) in shots {
         let path = dir.join(format!("{name}.png"));
         match render(&g, &mut ui, &t, scale, &path) {

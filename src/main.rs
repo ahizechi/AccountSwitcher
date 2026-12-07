@@ -29,7 +29,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use accountswitcher::creds::Store;
-use accountswitcher::{deceive, install, prefs, profile, riot, switch, update};
+use accountswitcher::{accounts, deceive, install, prefs, profile, riot, switch, update};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
@@ -223,8 +223,10 @@ pub struct App {
     updated_to: Option<update::Version>,
     /// The Open dialog for choosing Deceive is up.
     picking: bool,
-    /// The toggle asked for that dialog and it hasn't opened yet.
+    /// The app itself asked for that dialog and it hasn't opened yet.
     pick_asked: bool,
+    /// It was asked for from Settings, which opens again after it (else the account list).
+    pick_from_settings: bool,
     /// The latest release, once a background check has found this copy isn't required to install
     /// it; later background checks then skip reading it again.
     not_required: Option<update::Version>,
@@ -305,7 +307,7 @@ fn start_switch(app: &mut App, nickname: String) {
 }
 
 /// The Open dialog closed. A program chosen is checked with GitHub and copied on a worker thread
-/// while Settings says so; Settings opens again either way.
+/// while the panel says so; the view it was asked from opens again either way.
 fn chose_deceive(app: &mut App, chosen: Option<PathBuf>) {
     // Quit while the dialog was up: nothing is left to show it in.
     if !unsafe { IsWindow(Some(app.panel)) }.as_bool() {
@@ -313,7 +315,9 @@ fn chose_deceive(app: &mut App, chosen: Option<PathBuf>) {
         return;
     }
     flyout::show(app);
-    act(app, Act::Settings);
+    if app.pick_from_settings {
+        act(app, Act::Settings);
+    }
     let Some(chosen) = chosen else {
         app.picking = false;
         return;
@@ -325,7 +329,48 @@ fn chose_deceive(app: &mut App, chosen: Option<PathBuf>) {
     std::thread::spawn(move || deliver(main, Done::Deceive(deceive::adopt(&chosen))));
 }
 
-/// The chosen Deceive was checked: a usable copy turns Deceive on; otherwise Settings says why.
+/// The app's copy of Deceive is still there and unchanged (a quick local check, no GitHub).
+fn saved_deceive_usable(app: &App) -> bool {
+    let saved = app.ui.deceive_path.as_deref().zip(app.ui.deceive_sha256.as_deref());
+    saved.is_some_and(|(exe, sha256)| deceive::verify(Path::new(exe), sha256).is_ok())
+}
+
+/// Opens the dialog for choosing Deceive, once the current message is handled.
+fn ask_for_deceive(app: &mut App) {
+    if app.picking {
+        return;
+    }
+    app.pick_asked = true;
+    app.pick_from_settings = app.ui.view == View::Settings;
+    app.fx(Fx::Post(app.main, WM_PICK_DECEIVE));
+}
+
+/// Moves the account at `from` to `to` in the list and keeps that order. `dropped_at` is where a
+/// dragged row was let go, so it glides from there into its place.
+fn move_account(app: &mut App, from: usize, to: usize, dropped_at: Option<f32>) {
+    let n = app.ui.accounts.len();
+    if from >= n || to >= n {
+        return;
+    }
+    if from != to {
+        let account = app.ui.accounts.remove(from);
+        app.ui.accounts.insert(to, account);
+        let order = accounts::order_text(app.ui.accounts.iter().map(|a| a.nickname.as_str()));
+        prefs::set_string(prefs::ACCOUNT_ORDER, &order);
+        app.ui.focus = match app.ui.focus {
+            Some(Act::Switch(i)) if i == from => Some(Act::Switch(to)),
+            Some(Act::Edit(i)) if i == from => Some(Act::Edit(to)),
+            Some(Act::Grip(i)) if i == from => Some(Act::Grip(to)),
+            other => other,
+        };
+    }
+    if let Some(top) = dropped_at {
+        app.ui.land_row(to, top, flyout::qpc());
+    }
+    flyout::refresh(app);
+}
+
+/// The chosen Deceive was checked: a usable copy turns Deceive on; otherwise the panel says why.
 fn on_deceive_checked(app: &mut App, result: Result<deceive::Chosen, String>) {
     app.picking = false;
     app.ui.deceive_checking = false;
@@ -339,7 +384,7 @@ fn on_deceive_checked(app: &mut App, result: Result<deceive::Chosen, String>) {
             app.ui.deceive_sha256 = Some(chosen.sha256);
             app.ui.deceive = true;
         }
-        Err(e) if flyout::open(app) && app.ui.view == View::Settings => {
+        Err(e) if flyout::open(app) && matches!(app.ui.view, View::Main | View::Settings) => {
             app.ui.error = Some(e);
             app.ui.scroll = f32::INFINITY;
         }
@@ -400,6 +445,8 @@ fn check_every() -> u32 {
     }
 }
 const RESTART_POLL: u32 = 2000;
+/// How far (in DIPs) a held handle must move before its account row is dragged.
+const DRAG_START: f32 = 3.0;
 
 /// Looks for a newer release on a worker thread and, when this copy should take it, downloads,
 /// verifies and swaps it in. `asked`: the user clicked the version in Settings, which installs any
@@ -588,16 +635,18 @@ fn act(app: &mut App, a: Act) {
             flyout::refresh(app);
         }
         Act::Deceive => {
-            if app.ui.deceive {
-                app.ui.deceive = false;
-                prefs::set_bool(prefs::USE_DECEIVE, false);
+            if app.ui.deceive || saved_deceive_usable(app) {
+                // Chosen once, it stays chosen: ticking it again needs no choosing.
+                app.ui.deceive = !app.ui.deceive;
+                prefs::set_bool(prefs::USE_DECEIVE, app.ui.deceive);
                 flyout::refresh(app);
-            } else if !app.picking {
-                // Turning it on always asks, so a moved or newer copy can be chosen.
-                app.pick_asked = true;
-                app.fx(Fx::Post(app.main, WM_PICK_DECEIVE));
+            } else {
+                ask_for_deceive(app);
             }
         }
+        Act::ChooseDeceive => ask_for_deceive(app),
+        // Clicked without moving: nothing to do (dragging is handled with the mouse messages).
+        Act::Grip(_) => {}
         Act::Startup => {
             let want = !app.ui.startup;
             prefs::set_start_with_windows(want);
@@ -799,6 +848,24 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         let _ = TrackMouseEvent(&mut tme);
                         a.tracking_leave = true;
                     }
+                    // Dragging an account: the row follows the pointer.
+                    let at = y + a.ui.scroll;
+                    if let Some(d) = a.ui.drag.as_mut() {
+                        d.y = at;
+                        flyout::invalidate(hwnd);
+                        return;
+                    }
+                    // The handle held and moved starts a drag.
+                    if let Some(Act::Grip(i)) = a.ui.pressed {
+                        let movable = a.ui.view == View::Main && a.ui.busy.is_none() && a.ui.accounts.len() > 1;
+                        if movable && (at - a.ui.press_y).abs() >= DRAG_START {
+                            let top = panel::ROWS_TOP + i as f32 * panel::ROW_PITCH;
+                            a.ui.drag = Some(panel::Drag { from: i, y: at, grab: a.ui.press_y - top });
+                            a.ui.hover = None;
+                            flyout::invalidate(hwnd);
+                            return;
+                        }
+                    }
                     let h = a.ui.hit(x, y);
                     if h != a.ui.hover {
                         a.ui.hover = h;
@@ -820,7 +887,10 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 if HWND(wparam.0 as *mut _) != hwnd {
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
-                let cursor = match with(|a| a.ui.hover).flatten() {
+                let (hover, dragging) = with(|a| (a.ui.hover, a.ui.drag.is_some())).unwrap_or((None, false));
+                let cursor = match hover {
+                    _ if dragging => IDC_SIZENS,
+                    Some(Act::Grip(_)) => IDC_SIZENS,
                     Some(Act::Field(_)) => IDC_IBEAM,
                     Some(_) => IDC_HAND,
                     None => IDC_ARROW,
@@ -838,6 +908,7 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     }
                     if let Some(h) = a.ui.hit(x, y) {
                         a.ui.pressed = Some(h);
+                        a.ui.press_y = y + a.ui.scroll;
                         a.fx(Fx::Capture(hwnd));
                         flyout::invalidate(hwnd);
                     }
@@ -852,6 +923,15 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         a.fx(Fx::ReleaseCapture);
                     }
                     if !flyout::open(a) {
+                        a.ui.drag = None;
+                        return;
+                    }
+                    // A dragged account is put down where it is; nothing is clicked.
+                    let landing = a.ui.drag_target().zip(a.ui.drag_top());
+                    if let Some(d) = a.ui.drag.take() {
+                        if let Some((to, top)) = landing {
+                            move_account(a, d.from, to, Some(top));
+                        }
                         return;
                     }
                     let hit = a.ui.hit(x, y);
@@ -871,7 +951,9 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             }
             WM_CAPTURECHANGED => {
                 with(|a| {
-                    if a.ui.pressed.take().is_some() {
+                    // Losing the mouse mid-drag puts the row back where it was.
+                    let dragged = a.ui.drag.take().is_some();
+                    if a.ui.pressed.take().is_some() || dragged {
                         flyout::invalidate(hwnd);
                     }
                 });
@@ -923,6 +1005,22 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 with(|a| {
                     if flyout::open(a) {
                         panel_key(a, wparam.0 as u16, shift, repeated);
+                    }
+                });
+                LRESULT(0)
+            }
+            // Alt+Up and Alt+Down move the focused account, as dragging it does.
+            WM_SYSKEYDOWN if wparam.0 == usize::from(VK_UP.0) || wparam.0 == usize::from(VK_DOWN.0) => {
+                let up = wparam.0 == usize::from(VK_UP.0);
+                with(|a| {
+                    if !flyout::open(a) || a.ui.view != View::Main || a.ui.drag.is_some() {
+                        return;
+                    }
+                    if let Some(Act::Switch(i) | Act::Edit(i) | Act::Grip(i)) = a.ui.focus {
+                        let to = if up { i.checked_sub(1) } else { Some(i + 1) };
+                        if let Some(to) = to.filter(|&to| to < a.ui.accounts.len()) {
+                            move_account(a, i, to, None);
+                        }
                     }
                 });
                 LRESULT(0)
@@ -1205,6 +1303,7 @@ fn main() {
             not_required: None,
             picking: false,
             pick_asked: false,
+            pick_from_settings: false,
             target: RECT::default(),
             target_scale: 1.0,
             grow_up: true,

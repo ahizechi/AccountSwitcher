@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use accountswitcher::{prefs, riot};
+use accountswitcher::{accounts, prefs, riot};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -170,8 +170,10 @@ fn frame(app: &mut App, show: bool) {
 
 /// Reads what the panel shows from the store, Riot's records and the registry.
 pub fn load(app: &mut App) {
-    app.ui.accounts =
+    let saved: Vec<Account> =
         app.store.list().into_iter().map(|a| Account { nickname: a.nickname, username: a.username }).collect();
+    let order = prefs::get_string(prefs::ACCOUNT_ORDER).unwrap_or_default();
+    app.ui.accounts = accounts::ordered(saved, &order, |a| &a.nickname);
     app.ui.last = prefs::get_string(prefs::LAST_ACCOUNT).filter(|l| app.ui.accounts.iter().any(|a| a.nickname == *l));
     app.ui.launch = prefs::get_string(prefs::LAUNCH).filter(|id| riot::LAUNCH_TARGETS.iter().any(|g| g.2 == id));
     app.ui.ask = prefs::get_bool(prefs::ASK_BEFORE_CLOSING, false);
@@ -200,6 +202,7 @@ pub fn show(app: &mut App) {
     }
     app.ui.hover = None;
     app.ui.pressed = None;
+    app.ui.drag = None;
     // A failed switch's message sits at the end of the flyout: on a short screen, scroll to it.
     app.ui.scroll = if app.ui.error.is_some() { f32::INFINITY } else { 0.0 };
     app.ui.motion.enabled = animations_on() || (cfg!(debug_assertions) && std::env::args().any(|a| a == "--motion"));
@@ -235,6 +238,7 @@ pub fn hide(app: &mut App) {
     app.ui.focus = app.ui.focused_field().map(Act::Field);
     app.ui.hover = None;
     app.ui.pressed = None;
+    app.ui.drag = None;
     if app.ui.motion.fades() {
         app.win = Win::Closing { since: Instant::now() };
         invalidate(app.panel);

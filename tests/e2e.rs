@@ -28,7 +28,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{AccessibleChildren, AccessibleObjectFromWindow, IAccessible};
+use windows::Win32::UI::Accessibility::{
+    AccessibleChildren, AccessibleObjectFromWindow, IAccessible, SELFLAG_TAKEFOCUS,
+};
 use windows::Win32::UI::Controls::STATE_SYSTEM_UNAVAILABLE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -432,6 +434,22 @@ impl Harness {
         unsafe { PostMessageW(Some(self.panel()), WM_KEYDOWN, WPARAM(vk as usize), LPARAM(1)).unwrap() };
     }
 
+    /// A key pressed with Alt held, as Windows reports it.
+    fn alt_key(&self, vk: u16) {
+        unsafe { PostMessageW(Some(self.panel()), WM_SYSKEYDOWN, WPARAM(vk as usize), LPARAM(1 | 1 << 29)).unwrap() };
+    }
+
+    /// Moves keyboard focus to a control, the way a screen reader does.
+    fn focus(&self, name: &str) {
+        let id = self.control(name).unwrap_or_else(|| panic!("no control {name:?} in {:?}", self.names())).0;
+        unsafe { self.accessible().unwrap().accSelect(SELFLAG_TAKEFOCUS as i32, &VARIANT::from(id)) }.unwrap();
+    }
+
+    /// The accounts as the list shows them, top to bottom.
+    fn account_order(&self) -> Vec<String> {
+        self.names().into_iter().filter_map(|n| n.strip_prefix("Sign in to ").map(String::from)).collect()
+    }
+
     /// The form's text box `i` (nickname, username, password).
     fn field(&self, i: i32) -> HWND {
         unsafe { GetDlgItem(Some(self.panel()), 100 + i) }.expect("text box")
@@ -681,13 +699,8 @@ fn messages_from_other_programs_carry_nothing_the_app_trusts() {
     }
     std::thread::sleep(Duration::from_millis(500));
     assert!(!h.app.as_ref().unwrap().wait(Duration::ZERO), "the app ended");
-    // Only the app's own toggle opens the dialog for choosing Deceive.
-    let dialog = h.desktop.windows_of(h.pid()).into_iter().any(|w| unsafe {
-        let mut class = [0u16; 32];
-        let n = GetClassNameW(w, &mut class);
-        String::from_utf16_lossy(&class[..n as usize]) == "#32770"
-    });
-    assert!(!dialog, "another program opened the Open dialog");
+    // Only the app itself opens the dialog for choosing Deceive.
+    assert!(!h.dialog_up(), "another program opened the Open dialog");
     // A real switch still reports back.
     h.press("Sign in to Daily");
     assert!(wait(60, || !h.record("signin.txt").is_empty()), "nothing was submitted");
@@ -845,6 +858,15 @@ impl Harness {
         assert!(wait(10, || self.panel_open()), "the panel didn't open");
     }
 
+    /// An Open dialog is up right now.
+    fn dialog_up(&self) -> bool {
+        self.desktop.windows_of(self.pid()).into_iter().any(|h| unsafe {
+            let mut class = [0u16; 32];
+            let n = GetClassNameW(h, &mut class);
+            String::from_utf16_lossy(&class[..n as usize]) == "#32770"
+        })
+    }
+
     /// The Open dialog the app shows, once it is up.
     fn open_dialog(&self) -> HWND {
         let mut found = None;
@@ -968,9 +990,10 @@ fn a_missing_deceive_is_reported_before_anything_closes() {
 }
 
 impl Harness {
-    /// Presses the Deceive toggle and chooses `file` in the Open dialog that follows.
+    /// Ticks Deceive with nothing usable chosen yet, and chooses `file` in
+    /// the Open dialog that follows.
     fn choose_deceive(&self, file: &Path) {
-        self.press("Appear offline with Deceive");
+        self.press("Deceive");
         let dialog = self.open_dialog();
         // The panel closes while the dialog is up, which clears any earlier message.
         assert!(wait(10, || !self.panel_open()), "the panel stayed open");
@@ -978,7 +1001,7 @@ impl Harness {
     }
 
     fn deceive_on(&self) -> bool {
-        self.control("Appear offline with Deceive").is_some_and(|c| c.3 & STATE_CHECKED != 0)
+        self.control("Deceive").is_some_and(|c| c.3 & STATE_CHECKED != 0)
     }
 }
 
@@ -995,14 +1018,14 @@ fn turning_deceive_on_accepts_only_an_official_deceive() {
     copy(APP, &impostor);
     let altered = folder.join(format!("Deceive-{}-altered.exe", h.name));
     std::fs::write(&altered, altered_deceive()).unwrap();
-    h.launch(&["--settings"]);
+    h.launch(&["--open"]);
     assert!(!h.deceive_on());
 
     // Cancelling changes nothing.
-    h.press("Appear offline with Deceive");
+    h.press("Deceive");
     let dialog = h.open_dialog();
     unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0)).unwrap() }; // IDCANCEL
-    assert!(wait(10, || h.panel_open() && h.view().as_deref() == Some("Settings")), "Settings didn't come back");
+    assert!(wait(10, || h.panel_open() && h.view().as_deref() == Some("AccountSwitcher")), "the list didn't come back");
     assert!(!h.deceive_on());
     assert_eq!(h.setting("UseDeceive"), None);
 
@@ -1038,10 +1061,57 @@ fn turning_deceive_on_accepts_only_an_official_deceive() {
     assert_eq!(h.status(), "", "a message is left over");
 
     // Turning it off keeps the copy, so one left running is still closed next time.
-    h.press("Appear offline with Deceive");
+    h.press("Deceive");
     assert!(wait(5, || !h.deceive_on()));
     assert_eq!(h.setting("UseDeceive").as_deref(), Some("0"));
-    assert_eq!(h.setting("DeceivePath").map(PathBuf::from), Some(kept));
+    assert_eq!(h.setting("DeceivePath").map(PathBuf::from), Some(kept.clone()));
+}
+
+#[test]
+fn a_chosen_deceive_is_remembered() {
+    let mut h = Harness::new("deceivekeep");
+    let deceive = h.deceive();
+    h.launch(&["--open"]);
+    h.choose_deceive(&deceive);
+    assert!(wait(10, || h.panel_open() && h.deceive_on()), "not turned on; status: {:?}", h.status());
+    let kept = h.setting("DeceivePath").map(PathBuf::from).expect("no copy saved");
+
+    // Off and on again, and across a restart, it never asks again.
+    for round in 0..2 {
+        h.press("Deceive");
+        assert!(wait(5, || !h.deceive_on()), "round {round}: still on");
+        h.press("Deceive");
+        assert!(wait(5, || h.deceive_on()), "round {round}: not on again");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!h.dialog_up(), "round {round}: it asked for Deceive again");
+        assert_eq!(h.setting("UseDeceive").as_deref(), Some("1"));
+        let pid = h.pid();
+        assert!(h.quit_copy(pid));
+        h.launch(&["--open"]);
+        assert!(h.deceive_on(), "round {round}: off after a restart");
+    }
+
+    // Settings chooses another (a newer Deceive, say) and comes back to Settings.
+    h.press("Settings");
+    assert!(wait(5, || h.control("Choose Deceive").is_some_and(|c| c.2 == "Chosen")));
+    h.press("Choose Deceive");
+    let dialog = h.open_dialog();
+    h.choose_in_dialog(dialog, &deceive);
+    assert!(wait(10, || h.panel_open() && h.view().as_deref() == Some("Settings")), "Settings didn't come back");
+    assert!(wait(10, || h.status().is_empty() && h.setting("UseDeceive").as_deref() == Some("1")));
+
+    // Once the copy is gone or changed, ticking it asks again instead of turning on.
+    h.press("Back from Settings");
+    h.press("Deceive");
+    assert!(wait(5, || !h.deceive_on()));
+    let mut bytes = std::fs::read(&kept).unwrap();
+    bytes.extend_from_slice(b"changed");
+    std::fs::write(&kept, bytes).unwrap();
+    h.press("Deceive");
+    let dialog = h.open_dialog();
+    unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0)).unwrap() }; // IDCANCEL
+    assert!(wait(10, || h.panel_open()), "the panel didn't come back");
+    assert!(!h.deceive_on());
 }
 
 #[test]
@@ -1049,13 +1119,12 @@ fn a_chosen_deceive_runs_from_the_apps_own_copy() {
     let mut h = Harness::new("deceivecopy");
     h.add_account("Daily", "sample-daily", "made-up-1");
     let download = h.deceive();
-    h.launch(&["--settings"]);
+    h.launch(&["--open"]);
     h.choose_deceive(&download);
     assert!(wait(10, || h.panel_open() && h.deceive_on()), "not turned on; status: {:?}", h.status());
     let kept = h.setting("DeceivePath").map(PathBuf::from).unwrap();
     // The download can go, or be swapped for anything: only the checked copy is used.
     std::fs::remove_file(&download).unwrap();
-    h.press("Back from Settings");
     h.press("Sign in to Daily");
     assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
     assert_eq!(h.record("deceive.txt").lines().next(), Some("RiotClient|others=0"));
@@ -1194,6 +1263,79 @@ fn a_click_counts_only_when_released_on_the_control_it_began_on() {
 }
 
 #[test]
+fn accounts_can_be_dragged_into_any_order_and_stay_there() {
+    let mut h = Harness::new("order");
+    for (nickname, username) in [("Alpha", "sample-a"), ("Bravo", "sample-b"), ("Charlie", "sample-c")] {
+        h.add_account(nickname, username, "made-up");
+    }
+    h.launch(&["--open"]);
+    assert_eq!(h.account_order(), ["Alpha", "Bravo", "Charlie"]);
+
+    // Held by its handle, Alpha is carried down to Charlie's place and let go there.
+    let (grip, to) = (h.centre("Move Alpha"), h.centre("Move Charlie"));
+    h.mouse(WM_MOUSEMOVE, grip, 0);
+    h.mouse(WM_LBUTTONDOWN, grip, 1);
+    for step in 1..=6 {
+        h.mouse(WM_MOUSEMOVE, (grip.0, grip.1 + (to.1 - grip.1) * step / 6), 1);
+    }
+    h.mouse(WM_LBUTTONUP, to, 0);
+    assert!(wait(5, || h.account_order() == ["Bravo", "Charlie", "Alpha"]), "order: {:?}", h.account_order());
+    assert!(h.panel_open() && h.view().as_deref() == Some("AccountSwitcher"), "dropping did something else");
+
+    // Dragging the row itself, not its handle, moves nothing.
+    let (row, below) = (h.centre("Sign in to Bravo"), h.centre("Sign in to Alpha"));
+    h.mouse(WM_LBUTTONDOWN, row, 1);
+    h.mouse(WM_MOUSEMOVE, below, 1);
+    h.mouse(WM_LBUTTONUP, below, 0);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(h.account_order(), ["Bravo", "Charlie", "Alpha"]);
+    assert_eq!(h.record("signin.txt"), "", "a drag signed in");
+
+    // The order outlives a restart, a renamed account keeps its place, and a new one goes last.
+    let pid = h.pid();
+    assert!(h.quit_copy(pid));
+    h.launch(&["--open"]);
+    assert_eq!(h.account_order(), ["Bravo", "Charlie", "Alpha"]);
+    h.press("Edit Bravo");
+    assert!(wait(5, || h.view().as_deref() == Some("Edit account")));
+    h.type_into(0, "Bravo two");
+    h.press("Save");
+    assert!(wait(5, || h.account_order() == ["Bravo two", "Charlie", "Alpha"]), "order: {:?}", h.account_order());
+    h.add_account("Aaron", "sample-aa", "made-up");
+    h.reopen();
+    assert!(wait(5, || h.account_order() == ["Bravo two", "Charlie", "Alpha", "Aaron"]), "{:?}", h.account_order());
+
+    // Alt+Up and Alt+Down move the focused account, and focus goes with it.
+    h.focus("Sign in to Alpha");
+    h.alt_key(0x26); // Up
+    assert!(wait(5, || h.account_order() == ["Bravo two", "Alpha", "Charlie", "Aaron"]), "{:?}", h.account_order());
+    h.alt_key(0x26);
+    h.alt_key(0x26); // already first: stays
+    assert!(wait(5, || h.account_order() == ["Alpha", "Bravo two", "Charlie", "Aaron"]), "{:?}", h.account_order());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(h.account_order(), ["Alpha", "Bravo two", "Charlie", "Aaron"]);
+    h.alt_key(0x28); // Down
+    assert!(wait(5, || h.account_order() == ["Bravo two", "Alpha", "Charlie", "Aaron"]), "{:?}", h.account_order());
+    assert_eq!(h.setting("AccountOrder").as_deref(), Some("Bravo two\nAlpha\nCharlie\nAaron"));
+    // A screen reader is told the keys that move an account.
+    let id = h.control("Move Alpha").unwrap().0;
+    let keys = unsafe { h.accessible().unwrap().get_accKeyboardShortcut(&VARIANT::from(id)) }.unwrap();
+    assert_eq!(keys.to_string(), "Alt+Up, Alt+Down");
+
+    // A removed account leaves the order, so one added later under its name goes last.
+    h.press("Edit Charlie");
+    assert!(wait(5, || h.has("Remove \u{201C}Charlie\u{201D}")));
+    h.press("Remove \u{201C}Charlie\u{201D}");
+    assert!(wait(5, || h.has("Click again to remove \u{201C}Charlie\u{201D}")));
+    h.press("Click again to remove \u{201C}Charlie\u{201D}");
+    assert!(wait(5, || h.account_order() == ["Bravo two", "Alpha", "Aaron"]), "{:?}", h.account_order());
+    assert_eq!(h.setting("AccountOrder").as_deref(), Some("Bravo two\nAlpha\nAaron"));
+    h.add_account("Charlie", "sample-c", "made-up");
+    h.reopen();
+    assert!(wait(5, || h.account_order() == ["Bravo two", "Alpha", "Aaron", "Charlie"]), "{:?}", h.account_order());
+}
+
+#[test]
 fn keys_move_focus_and_escape_goes_back() {
     let mut h = Harness::new("keys");
     h.launch(&["--open"]);
@@ -1215,7 +1357,7 @@ fn keys_move_focus_and_escape_goes_back() {
 fn settings_are_saved() {
     let mut h = Harness::new("settings");
     h.launch(&["--settings"]);
-    for name in ["Show usernames", "Ask before closing a game", "Start with Windows"] {
+    for name in ["Usernames", "Ask to close games", "Startup"] {
         let before = h.control(name).unwrap().3 & STATE_CHECKED != 0;
         h.press(name);
         assert!(wait(5, || (h.control(name).unwrap().3 & STATE_CHECKED != 0) != before), "{name}");

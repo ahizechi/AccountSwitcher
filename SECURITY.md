@@ -21,7 +21,7 @@ The things that matter most:
   screen readers use). It only types into a password box that hides what's typed, never sends keystrokes, and doesn't
   fill anything in while a Riot game is running.
 - **Closing programs:** the app only closes the Riot Client from the folder Riot's install records name, and Riot
-  games from Riot's game folders or by the exact names of Riot's game programs. If **Ask before closing a game** is on,
+  games from Riot's game folders or by the exact names of Riot's game programs. If **Ask to close games** is ticked,
   it asks first.
 - **Updates:** the app only downloads from this repository's releases on GitHub, and only installs a file whose
   checksum list carries a valid digital signature from the key built into the app and whose checksum matches.
