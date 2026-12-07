@@ -4,6 +4,8 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-07
+
 ### Added
 
 - **Reorder your accounts.** Drag an account by the dotted handle at the end of its row, or move to it and press
@@ -91,7 +93,8 @@ What changed in each version of AccountSwitcher, newest first.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ahizechi/AccountSwitcher/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/ahizechi/AccountSwitcher/compare/v0.1.4...v0.1.5
