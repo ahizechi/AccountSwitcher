@@ -4,9 +4,11 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-07
+
 ### Changed
 
-- The download no longer contains the folder paths of the PC it was built on.
+- Cleanup. The download no longer contains the folder paths of the PC it was built on.
 
 ## [0.2.2] - 2026-12-07
 
@@ -97,7 +99,8 @@ What changed in each version of AccountSwitcher, newest first.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ahizechi/AccountSwitcher/compare/v0.1.5...v0.2.0
