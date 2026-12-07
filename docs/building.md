@@ -37,3 +37,6 @@ feeds, so they never touch your own and nothing appears on screen. They never co
 ## Releases
 
 Releases are built, signed and published from the maintainer's PC with `scripts\release.ps1`.
+It uploads to a draft release, checks the draft and only then publishes it, so a failed run leaves
+nothing public. Run it again to finish: a tag already on this commit is kept (with its minimum
+version) and the draft is filled again. A published release is never changed.

@@ -10,10 +10,13 @@
 # SHA256SUMS.txt, signs it with the release key and checks that copies of the previous release
 # accept the signature (the keys in that tag's src\update.rs). When this version trusts a different
 # key, sign it with the old one (-KeyFile): it hands over, and the next release uses the new key.
-# Then it tags the commit and publishes AccountSwitcher-<version>.exe,
-# SHA256SUMS.txt and SHA256SUMS.txt.sig as a GitHub release, and finally reads the release back
-# the way the app does, without signing in. -DryRun stops before tagging: everything is left in
-# dist\ and nothing is published.
+# Then it tags the commit and uploads AccountSwitcher-<version>.exe, SHA256SUMS.txt and
+# SHA256SUMS.txt.sig to a draft release, checks the draft against the local files, publishes it
+# (scripts\release-github.ps1) and finally reads the release back the way the app does, without
+# signing in. -DryRun stops before tagging: everything is left in dist\ and nothing is published.
+#
+# A failed run is safe to repeat: a tag already on this commit is kept (with its minimum version)
+# and an unfinished draft is filled again. A published release is never changed.
 #
 # The release key is ECDSA P-256 (scripts\new-release-key.ps1). Its private half stays on this PC,
 # encrypted with a password:
@@ -30,6 +33,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 $repo = 'ahizechi/AccountSwitcher'
+. (Join-Path $PSScriptRoot 'release-github.ps1')
 
 function Step([string]$text) { Write-Host ''; Write-Host "== $text" }
 function Invoke-Git { $out = & git.exe -C $root @args; if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed" }; $out }
@@ -92,14 +96,26 @@ if (-not $keys) { throw 'No release key found in src\update.rs.' }
 Step "Checking that $tag can be released"
 if ((Invoke-Git branch --show-current) -ne 'main') { throw 'Switch to main first.' }
 if (Invoke-Git status --porcelain) { throw 'Uncommitted changes: commit them first.' }
+$head = Invoke-Git rev-parse HEAD
+# A tag already on this commit is an earlier run of this release: keep it and finish the release.
+$resumeTag = $false
 if (-not $DryRun) {
     Invoke-Git fetch -q origin --tags
-    if ((Invoke-Git rev-parse HEAD) -ne (Invoke-Git rev-parse origin/main)) { throw 'Local main differs from GitHub main: push or pull first.' }
-    if (Invoke-Git tag --list $tag) { throw "Tag $tag already exists." }
+    if ($head -ne (Invoke-Git rev-parse origin/main)) { throw 'Local main differs from GitHub main: push or pull first.' }
+    $tagged = "$(& git.exe -C $root rev-parse -q --verify "refs/tags/$tag^{commit}")".Trim()
+    if ($tagged -and $tagged -ne $head) { throw "Tag $tag is on another commit. Published tags never move: bump the version." }
+    $resumeTag = [bool]$tagged
+    $existing = Get-GitHubRelease $repo $tag
+    if ($existing -and -not $existing.IsDraft) {
+        Write-Host "$tag is already published. Nothing to do: https://github.com/$repo/releases/tag/$tag"
+        return
+    }
+    if ($resumeTag) { Write-Host "Tag $tag is already on this commit: finishing that release." }
 }
-# The keys installed copies trust now: those of the latest release tag (this version's if none yet).
+# The keys installed copies trust now: those of the latest release tag before this one (this
+# version's if none yet).
 $previousTag = $null
-try { $previousTag = & git.exe -C $root describe --tags --abbrev=0 --match 'v*' 2>$null } catch { }
+try { $previousTag = & git.exe -C $root describe --tags --abbrev=0 --match 'v*' --exclude $tag HEAD 2>$null } catch { }
 if ($previousTag) {
     $previousKeys = Get-ReleaseKeys ((Invoke-Git show "$($previousTag):src/update.rs") -join "`n")
     if (-not $previousKeys) { throw "No release key found in $previousTag's src\update.rs." }
@@ -108,7 +124,15 @@ if ($previousTag) {
 }
 # The minimum version installed copies must reach: this one when mandatory, else the previous tag's.
 $minimum = $null
-if ($Mandatory) {
+if ($resumeTag) {
+    # The tag already records this release's minimum, and later releases read it from there.
+    $message = (Invoke-Git tag --list $tag --format='%(contents)') -join "`n"
+    $found = [regex]::Match($message, '(?m)^minimum-version: ((0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))$')
+    if ($found.Success) { $minimum = $found.Groups[1].Value }
+    if ($Mandatory -and $minimum -ne $version) {
+        throw "Tag $tag was made without -Mandatory. Run again without it, or release a new version as mandatory."
+    }
+} elseif ($Mandatory) {
     $minimum = $version
 } elseif ($previousTag -ne 'this version') {
     $message = (Invoke-Git tag --list $previousTag --format='%(contents)') -join "`n"
@@ -178,22 +202,17 @@ if ($DryRun) {
 
 # ---- Publish ----------------------------------------------------------------------------------
 
-Step "Tagging $tag and publishing the release"
+Step "Tagging $tag"
 $tagMessage = "AccountSwitcher $version"
 if ($minimum) { $tagMessage += "`n`nminimum-version: $minimum" }
-Invoke-Git tag -a $tag -m $tagMessage
-Invoke-Git push -q origin $tag
-Invoke-Gh release create $tag $exe $sumsPath $sigPath -R $repo --verify-tag --title "AccountSwitcher $version" --notes-file $NotesFile | Out-Null
+$null = Publish-ReleaseTag $root $tag $head $tagMessage
+
+Step 'Uploading a draft, checking it and publishing it'
+$files = @($exe, $sumsPath, $sigPath)
+Publish-GitHubRelease -Repo $repo -Tag $tag -Title "AccountSwitcher $version" -Files $files -NotesFile $NotesFile -VerifyTag
 
 Step 'Reading the release back as the app does (no sign-in)'
-$latest = Invoke-RestMethod -UseBasicParsing -Headers @{ Accept = 'application/vnd.github+json' } "https://api.github.com/repos/$repo/releases/latest"
-if ($latest.tag_name -ne $tag -or $latest.draft -or $latest.prerelease) { throw "GitHub's latest release is $($latest.tag_name), not $tag." }
-$local = @{ $exeName = $hash; 'SHA256SUMS.txt' = (Get-FileHash $sumsPath -Algorithm SHA256).Hash.ToLower(); 'SHA256SUMS.txt.sig' = (Get-FileHash $sigPath -Algorithm SHA256).Hash.ToLower() }
-foreach ($name in $local.Keys) {
-    $asset = @($latest.assets | Where-Object name -eq $name)
-    if ($asset.Count -ne 1 -or $asset[0].digest -ne "sha256:$($local[$name])") { throw "GitHub's $name doesn't match the local file." }
-    Write-Host "  OK  $name"
-}
+Test-PublicRelease -Repo $repo -Tag $tag -Files $files
 Write-Host ''
 Write-Host "Released: https://github.com/$repo/releases/tag/$tag"
 if ($minimum -eq $version) { Write-Host 'Mandatory: installed copies install it within 10 minutes.' }
