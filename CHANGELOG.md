@@ -4,6 +4,16 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-07
+
+### Changed
+
+- **A simpler panel.** The "Accounts" and "Actions" headings are gone; a thin line now separates your accounts from
+  the actions. What opens after sign-in is chosen across the bottom: **Client**, **VAL**, **LOL** or **TFT**.
+- The question before closing a game is just "Close VALORANT?", with **Cancel** and **Close and sign in**.
+- Updates no longer use GitHub's API, so GitHub's limits can't hold one up, and their files download together.
+- Choosing Deceive is quicker: GitHub's list of official releases downloads while your file is checked.
+
 ## [0.2.3] - 2026-12-07
 
 ### Changed
@@ -99,7 +109,8 @@ What changed in each version of AccountSwitcher, newest first.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.0...v0.2.1
