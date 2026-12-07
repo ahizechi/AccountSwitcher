@@ -2,6 +2,8 @@
 
 **Switch between your Riot accounts in one click.**
 
+[![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fahizechi%2FAccountSwitcher%2Fbadges%2Fdownloads.json)](https://github.com/ahizechi/AccountSwitcher/releases)
+
 Save your Riot accounts once, then pick one from the taskbar. AccountSwitcher closes the game, reopens the Riot
 Client and signs you in, so you don't have to type a username and password again. It can also start VALORANT,
 League of Legends or Teamfight Tactics for you once you're in.
