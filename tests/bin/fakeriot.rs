@@ -7,10 +7,15 @@
 //!   Riot Client.exe         shows a sign-in window whose UI Automation tree matches the real
 //!                           client's (ids `username`, `password`, `remember-me`, and a button of
 //!                           class `icon-button`), and records what was submitted.
+//!   Deceive*.exe            Deceive (v1.18.0): records its arguments and how many other processes
+//!                           share its name (the real one stops to ask about those), then starts
+//!                           the Riot Client named in RiotClientInstalls.json with Deceive's
+//!                           arguments and stays until it exits.
 //!   anything else           a game: a window that records it was asked to close, then closes.
 //!
 //! It writes to the folder in FAKERIOT_RECORD. FAKERIOT_MODE `plain` shows an unmasked password
-//! box; `slow` waits five seconds before showing the form.
+//! box; `slow` waits five seconds before showing the form; `deceive-fails` makes Deceive end
+//! without starting the client, as the real one does when it can't get its certificate.
 
 #![windows_subsystem = "windows"]
 
@@ -52,11 +57,113 @@ fn main() {
         }
         return;
     }
+    if name.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("deceive")) {
+        return deceive(&name);
+    }
     let client = name.eq_ignore_ascii_case("Riot Client.exe");
     if client && std::env::var("FAKERIOT_MODE").as_deref() == Ok("slow") {
         std::thread::sleep(std::time::Duration::from_secs(5));
     }
     window(client);
+}
+
+// ---- Deceive --------------------------------------------------------------------------------
+
+/// Other running processes named `name`.
+fn others_named(name: &str) -> usize {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let me = std::process::id();
+    let mut n = 0;
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return 0 };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            if e.th32ProcessID != me && String::from_utf16_lossy(&e.szExeFile[..end]).eq_ignore_ascii_case(name) {
+                n += 1;
+            }
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    n
+}
+
+/// `rc_default` from RiotClientInstalls.json in the test's Riot records (the harness writes it
+/// with forward slashes and nothing escaped).
+fn client_from_records() -> Option<PathBuf> {
+    let records = PathBuf::from(std::env::var_os("ACCOUNTSWITCHER_RIOT_DATA")?).join("RiotClientInstalls.json");
+    let text = std::fs::read_to_string(records).ok()?;
+    let rest = &text[text.find("\"rc_default\"")? + 12..];
+    let start = rest.find('"')? + 1;
+    let len = rest[start..].find('"')?;
+    Some(PathBuf::from(rest[start..start + len].replace('/', "\\")))
+}
+
+fn deceive(name: &str) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    record("deceive.txt", &format!("{}|others={}", args.join(" "), others_named(name)));
+    if std::env::var("FAKERIOT_MODE").as_deref() == Ok("deceive-fails") {
+        return;
+    }
+    let product = match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+        Some("valorant") => Some("valorant"),
+        Some("lol") => Some("league_of_legends"),
+        Some("teamfighttactics") => Some("teamfighttactics"),
+        _ => None,
+    };
+    let patchline = args.iter().position(|a| a == "--game-patchline").and_then(|i| args.get(i + 1)).cloned();
+    let Some(client) = client_from_records() else { return };
+    let mut rc = std::process::Command::new(&client);
+    rc.arg("--client-config-url=http://127.0.0.1:1");
+    if let Some(product) = product {
+        rc.arg(format!("--launch-product={product}"));
+        rc.arg(format!("--launch-patchline={}", patchline.as_deref().unwrap_or("live")));
+        rc.arg("--allow-direct-launch");
+    }
+    if let Ok(mut child) = rc.spawn() {
+        let _ = child.wait();
+    }
+    // Like the real one: once its client exits it waits 3 seconds, then stays for as long as a
+    // client is running again (it takes a new one for a restart of its own).
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if !client_running(&client) {
+            return;
+        }
+    }
+}
+
+/// A process is running from `exe`.
+fn client_running(exe: &std::path::Path) -> bool {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    use windows::Win32::System::Threading::*;
+    let name = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut found = false;
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok && !found {
+            let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            if String::from_utf16_lossy(&e.szExeFile[..end]).eq_ignore_ascii_case(&name) {
+                if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID) {
+                    let mut buf = [0u16; 1024];
+                    let mut len = buf.len() as u32;
+                    if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+                        found =
+                            String::from_utf16_lossy(&buf[..len as usize]).eq_ignore_ascii_case(&exe.to_string_lossy());
+                    }
+                    let _ = CloseHandle(h);
+                }
+            }
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    found
 }
 
 // ---- The sign-in form's state ---------------------------------------------------------------

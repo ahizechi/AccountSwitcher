@@ -161,6 +161,65 @@ pub fn run(dir: &str) {
     u.updates = Updates::Checking;
     shots.push(("17-settings-checking", u, light, 1.0));
 
+    let deceive = r"C:\Users\someone\AppData\Local\AccountSwitcher\Deceive\25dc5427affed66a\Deceive.exe";
+    let mut u = sample();
+    u.view = View::Settings;
+    u.deceive = true;
+    u.deceive_path = Some(deceive.into());
+    shots.push(("18-settings-deceive-on-dark", u, dark, 1.0));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.appearance = 1;
+    u.deceive = true;
+    u.deceive_path = Some(deceive.into());
+    u.hover = Some(Act::Deceive);
+    shots.push(("19-settings-deceive-on-light-hover", u, light, 1.0));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.error = Some("That isn't Deceive. Choose Deceive.exe.".into());
+    shots.push(("20-settings-not-deceive", u, dark, 1.0));
+    let mut u = sample();
+    u.error = Some(
+        "Deceive is running, and switching would show you online. Turn on \"Appear offline with Deceive\" in \
+        Settings, or close Deceive first."
+            .into(),
+    );
+    shots.push(("21-main-deceive-running", u, dark, 1.0));
+    let mut u = sample();
+    u.error = Some(
+        "Couldn't find Deceive. Turn \"Appear offline with Deceive\" off and on in Settings to choose it again.".into(),
+    );
+    shots.push(("22-main-deceive-missing", u, dark, 1.0));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.deceive = true;
+    u.deceive_path = Some(deceive.into());
+    shots.push(("23-settings-deceive-on-150pct", u, dark, 1.5));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.deceive_checking = true;
+    shots.push(("24-settings-deceive-checking", u, dark, 1.0));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.appearance = 1;
+    u.deceive_checking = true;
+    shots.push(("25-settings-deceive-checking-light", u, light, 1.0));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.error = Some(accountswitcher::deceive::NOT_OFFICIAL.into());
+    shots.push(("26-settings-not-official", u, dark, 1.0));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.error = Some(accountswitcher::deceive::OFFLINE.into());
+    shots.push(("27-settings-github-unreachable", u, dark, 1.0));
+    let mut u = sample();
+    u.error = Some(
+        "Deceive has changed since you chose it, so it wasn't started. Turn \"Appear offline with Deceive\" off \
+        and on in Settings to choose it again."
+            .into(),
+    );
+    shots.push(("28-main-deceive-changed", u, dark, 1.0));
+
     for (name, mut ui, t, scale) in shots {
         let path = dir.join(format!("{name}.png"));
         match render(&g, &mut ui, &t, scale, &path) {

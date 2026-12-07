@@ -16,6 +16,7 @@ mod flyout;
 mod form;
 mod gfx;
 mod panel;
+mod pick;
 #[cfg(debug_assertions)]
 mod shots;
 mod theme;
@@ -28,7 +29,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use accountswitcher::creds::Store;
-use accountswitcher::{install, prefs, profile, riot, switch, update};
+use accountswitcher::{deceive, install, prefs, profile, riot, switch, update};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
@@ -61,6 +62,8 @@ const WM_SHOW_PANEL: u32 = WM_APP + 3;
 pub const WM_ACCESS_NOTIFY: u32 = WM_APP + 6;
 /// Asks the app to quit, as Quit does: from a newer copy installing itself over this one.
 const WM_QUIT_APP: u32 = WM_APP + 7;
+/// Shows the Open dialog for choosing Deceive, outside any use of the app state.
+const WM_PICK_DECEIVE: u32 = WM_APP + 9;
 
 const MAIN_CLASS: PCWSTR = w!("AccountSwitcherTray");
 const PANEL_CLASS: PCWSTR = w!("AccountSwitcherPanel");
@@ -79,6 +82,8 @@ struct Switched {
 enum Done {
     Switched(Switched),
     Update(Result<Found, String>),
+    /// A chosen Deceive was checked and copied, or why not.
+    Deceive(Result<deceive::Chosen, String>),
 }
 
 /// What an update check found.
@@ -115,6 +120,7 @@ pub enum Fx {
     Layered(HWND, bool),
     Text(HWND, String),
     Send(HWND, u32, WPARAM, LPARAM),
+    Post(HWND, u32),
     DeleteFont(HFONT),
     Capture(HWND),
     ReleaseCapture,
@@ -153,6 +159,9 @@ fn run(effects: Vec<Fx>) {
                 }
                 Fx::Send(h, m, wp, lp) => {
                     SendMessageW(h, m, Some(wp), Some(lp));
+                }
+                Fx::Post(h, m) => {
+                    let _ = PostMessageW(Some(h), m, WPARAM(0), LPARAM(0));
                 }
                 Fx::DeleteFont(f) => form::delete_font(f),
                 Fx::Capture(h) => {
@@ -212,6 +221,10 @@ pub struct App {
     update_asked: bool,
     /// The version swapped in on disk, waiting to restart into.
     updated_to: Option<update::Version>,
+    /// The Open dialog for choosing Deceive is up.
+    picking: bool,
+    /// The toggle asked for that dialog and it hasn't opened yet.
+    pick_asked: bool,
     /// The latest release, once a background check has found this copy isn't required to install
     /// it; later background checks then skip reading it again.
     not_required: Option<update::Version>,
@@ -275,15 +288,64 @@ fn start_switch(app: &mut App, nickname: String) {
     tray::set_tip(app);
     let main = app.main.0 as usize;
     let launch = app.ui.launch.clone();
+    let deceive = app.ui.deceive_path.clone().zip(app.ui.deceive_sha256.clone()).map(|(exe, sha256)| switch::Deceive {
+        exe: PathBuf::from(exe),
+        sha256,
+        on: app.ui.deceive,
+    });
     std::thread::spawn(move || {
         let result = unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let r = switch::run(&Store::default(), &nickname, launch.as_deref());
+            let r = switch::run(&Store::default(), &nickname, launch.as_deref(), deceive.as_ref());
             CoUninitialize();
             r
         };
         deliver(main, Done::Switched(Switched { nickname, result }));
     });
+}
+
+/// The Open dialog closed. A program chosen is checked with GitHub and copied on a worker thread
+/// while Settings says so; Settings opens again either way.
+fn chose_deceive(app: &mut App, chosen: Option<PathBuf>) {
+    // Quit while the dialog was up: nothing is left to show it in.
+    if !unsafe { IsWindow(Some(app.panel)) }.as_bool() {
+        app.picking = false;
+        return;
+    }
+    flyout::show(app);
+    act(app, Act::Settings);
+    let Some(chosen) = chosen else {
+        app.picking = false;
+        return;
+    };
+    // Still picking until the check ends, so the toggle can't start a second one.
+    app.ui.deceive_checking = true;
+    flyout::refresh(app);
+    let main = app.main.0 as usize;
+    std::thread::spawn(move || deliver(main, Done::Deceive(deceive::adopt(&chosen))));
+}
+
+/// The chosen Deceive was checked: a usable copy turns Deceive on; otherwise Settings says why.
+fn on_deceive_checked(app: &mut App, result: Result<deceive::Chosen, String>) {
+    app.picking = false;
+    app.ui.deceive_checking = false;
+    match result {
+        Ok(chosen) => {
+            let path = chosen.exe.display().to_string();
+            prefs::set_string(prefs::DECEIVE_PATH, &path);
+            prefs::set_string(prefs::DECEIVE_SHA256, &chosen.sha256);
+            prefs::set_bool(prefs::USE_DECEIVE, true);
+            app.ui.deceive_path = Some(path);
+            app.ui.deceive_sha256 = Some(chosen.sha256);
+            app.ui.deceive = true;
+        }
+        Err(e) if flyout::open(app) && app.ui.view == View::Settings => {
+            app.ui.error = Some(e);
+            app.ui.scroll = f32::INFINITY;
+        }
+        Err(e) => app.pending_error = Some(e),
+    }
+    flyout::refresh(app);
 }
 
 fn on_switched(app: &mut App, done: Switched) {
@@ -525,6 +587,17 @@ fn act(app: &mut App, a: Act) {
             prefs::set_bool(prefs::ASK_BEFORE_CLOSING, app.ui.ask);
             flyout::refresh(app);
         }
+        Act::Deceive => {
+            if app.ui.deceive {
+                app.ui.deceive = false;
+                prefs::set_bool(prefs::USE_DECEIVE, false);
+                flyout::refresh(app);
+            } else if !app.picking {
+                // Turning it on always asks, so a moved or newer copy can be chosen.
+                app.pick_asked = true;
+                app.fx(Fx::Post(app.main, WM_PICK_DECEIVE));
+            }
+        }
         Act::Startup => {
             let want = !app.ui.startup;
             prefs::set_start_with_windows(want);
@@ -585,6 +658,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     match next {
                         Some(Done::Switched(done)) => with(|a| on_switched(a, done)),
                         Some(Done::Update(done)) => with(|a| on_update(a, done)),
+                        Some(Done::Deceive(done)) => with(|a| on_deceive_checked(a, done)),
                         None => break,
                     };
                 }
@@ -592,6 +666,22 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             }
             WM_QUIT_APP => {
                 with(quit);
+                LRESULT(0)
+            }
+            WM_PICK_DECEIVE => {
+                let current = with(|a| {
+                    // Only the app's own toggle asks; other programs can post this message too.
+                    if a.picking || !std::mem::take(&mut a.pick_asked) {
+                        return None;
+                    }
+                    a.picking = true;
+                    flyout::hide(a);
+                    Some(a.ui.deceive_path.clone())
+                });
+                if let Some(Some(current)) = current {
+                    let chosen = pick::deceive(current.as_deref().map(Path::new));
+                    with(|a| chose_deceive(a, chosen));
+                }
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -1113,6 +1203,8 @@ fn main() {
             update_asked: false,
             updated_to: None,
             not_required: None,
+            picking: false,
+            pick_asked: false,
             target: RECT::default(),
             target_scale: 1.0,
             grow_up: true,

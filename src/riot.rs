@@ -60,6 +60,20 @@ pub fn launch_args(id: &str) -> Option<[String; 2]> {
         .then(|| [format!("--launch-product={product}"), format!("--launch-patchline={patchline}")])
 }
 
+/// Deceive's names for the games it can open (its `LaunchGame` values, v1.18.0), by Riot product.
+const DECEIVE_GAMES: &[(&str, &str)] =
+    &[("valorant", "VALORANT"), ("league_of_legends", "LoL"), ("teamfighttactics", "TeamfightTactics")];
+
+/// The arguments that make Deceive start the Riot Client and then open the game `launch`
+/// (`valorant.live`), or the client alone for None. None for a game Deceive can't open.
+pub fn deceive_args(launch: Option<&str>) -> Option<Vec<String>> {
+    let Some(id) = launch else { return Some(vec!["RiotClient".into()]) };
+    launch_args(id)?;
+    let (product, patchline) = id.rsplit_once('.')?;
+    let game = DECEIVE_GAMES.iter().find(|(p, _)| *p == product)?.1;
+    Some(vec![game.into(), "--game-patchline".into(), patchline.into()])
+}
+
 /// Every installed Riot game, from Riot's product records. The Riot Client itself is not a game.
 pub fn installed_games() -> Vec<Game> {
     let mut games: Vec<Game> = Vec::new();

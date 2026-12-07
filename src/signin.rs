@@ -45,6 +45,8 @@ pub struct Probe {
 pub enum WaitError {
     /// No sign-in form appeared. `window` says whether a client window was seen at all.
     Timeout { window: bool },
+    /// The program starting the client ended first, so no form is coming.
+    Gone,
 }
 
 pub struct Automation(IUIAutomation);
@@ -109,16 +111,27 @@ impl Automation {
         }
     }
 
-    /// Polls `windows()` until one shows the sign-in form or `timeout` passes.
-    pub fn wait_for_form(&self, windows: impl Fn() -> Vec<HWND>, timeout: Duration) -> Result<Form, WaitError> {
+    /// Polls `windows()` until one shows the sign-in form or `timeout` passes. Stops early once
+    /// `gone()` says the program starting the client has ended.
+    pub fn wait_for_form(
+        &self,
+        windows: impl Fn() -> Vec<HWND>,
+        gone: impl Fn() -> bool,
+        timeout: Duration,
+    ) -> Result<Form, WaitError> {
         let deadline = Instant::now() + timeout;
         let mut seen = false;
         loop {
+            // Read before looking, so a form shown just before it ended is still found.
+            let ended = gone();
             for w in windows() {
                 seen = true;
                 if let Some(f) = self.form(w) {
                     return Ok(f);
                 }
+            }
+            if ended {
+                return Err(WaitError::Gone);
             }
             if Instant::now() >= deadline {
                 return Err(WaitError::Timeout { window: seen });

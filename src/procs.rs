@@ -12,9 +12,11 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, PROCESS_ACCESS_RIGHTS,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
@@ -53,6 +55,16 @@ impl Process {
         let d = dir.to_string_lossy().to_lowercase();
         let d = d.trim_end_matches('\\');
         p.starts_with(d) && p[d.len()..].starts_with('\\')
+    }
+
+    /// It runs in this app's Windows session, not another signed-in account's.
+    pub fn in_this_session(&self) -> bool {
+        let (mut theirs, mut ours) = (0u32, 0u32);
+        unsafe {
+            ProcessIdToSessionId(self.pid, &mut theirs).is_ok()
+                && ProcessIdToSessionId(GetCurrentProcessId(), &mut ours).is_ok()
+                && theirs == ours
+        }
     }
 
     /// Waits up to `timeout` for it to exit. True once it has.

@@ -440,6 +440,15 @@ fn get(url: &str, limit: u64, accept_json: bool) -> Result<Got, String> {
     }
 }
 
+/// GET a GitHub API address and up to `limit` bytes of its answer, by the same checked route as
+/// updates. Err with nothing to show the user when it can't be read.
+pub(crate) fn github_api(url: &str, limit: u64) -> Result<Vec<u8>, ()> {
+    match https_get(url, limit, true, true) {
+        Ok(Got::Body(b)) => Ok(b),
+        _ => Err(()),
+    }
+}
+
 /// The latest release's version, from where GitHub's "latest release" page redirects. This asks
 /// github.com, not the API, whose limit for anonymous callers (60 requests an hour per internet
 /// address, even for unchanged answers) regular checks from several PCs on one connection would use up.

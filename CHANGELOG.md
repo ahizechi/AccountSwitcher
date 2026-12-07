@@ -4,6 +4,17 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **Appear offline with Deceive** in Settings. If you use [Deceive](https://github.com/molenzwiebel/Deceive) to
+  appear offline in Riot's chat, turn this on and choose `Deceive.exe`: every switch then starts the Riot Client
+  through Deceive, with your game, so you stay offline after switching. Only an official Deceive release is
+  accepted: it's checked against Deceive's GitHub releases when you choose it, and AccountSwitcher keeps its own
+  copy, checked again before every switch, so no other program can be started in its place. A copy of Deceive left
+  running from an earlier switch is closed first. If you start Deceive yourself without turning this on, switching
+  stops and says so instead of signing you in online. Deceive is a separate program; AccountSwitcher doesn't
+  include or download it.
+
 ## [0.1.5] - 2026-12-05
 
 ### Fixed

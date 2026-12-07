@@ -1,11 +1,17 @@
 //! One account switch: close any running Riot game and the Riot Client, start the client (told to
 //! open a game after sign-in when one is chosen), fill in the sign-in form and press sign in.
 //! Runs on a worker thread with COM initialized.
+//!
+//! With Deceive on, Deceive starts the client instead: it points the client's chat at a proxy of
+//! its own, which shows the player as offline. The sign-in form is the same either way.
 
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use crate::creds::Store;
+use crate::deceive::{self, Unusable};
 use crate::procs::{self, Process};
 use crate::signin::{Automation, WaitError};
 use crate::{profile, riot};
@@ -54,13 +60,82 @@ pub fn names(games: &[Running]) -> String {
     }
 }
 
+/// Deceive, once the player has chosen its program.
+pub struct Deceive {
+    /// AccountSwitcher's own copy of the program (see `deceive`).
+    pub exe: PathBuf,
+    /// The copy's SHA-256, lower-case hex, as checked when it was chosen.
+    pub sha256: String,
+    /// Start the Riot Client through it. Off, a copy still running is closed all the same.
+    pub on: bool,
+}
+
+/// Running copies of Deceive under the chosen program's name: Deceive treats any other process
+/// with its own name as a running Riot Client and stops at a question about closing it. Counted
+/// are the chosen program itself and, when its name starts with "Deceive", copies of it elsewhere;
+/// a renamed copy's name could belong to anything, so only its own file counts then.
+fn deceive_procs(exe: &Path) -> Vec<Process> {
+    let Some(name) = exe.file_name().map(|n| n.to_string_lossy().to_string()) else { return Vec::new() };
+    let named = deceive_named(&name);
+    let chosen = |p: &Process| p.image.as_deref().is_some_and(|i| i.as_os_str().eq_ignore_ascii_case(exe.as_os_str()));
+    procs::scan(|n| n.eq_ignore_ascii_case(&name))
+        .into_iter()
+        .filter(|p| p.in_this_session() && (named || chosen(p)))
+        .collect()
+}
+
+/// A program file name that starts with "Deceive", as its downloads are named.
+fn deceive_named(name: &str) -> bool {
+    name.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("deceive"))
+}
+
+/// A Deceive the player started themselves, other than the copies a switch closes (those of the
+/// `chosen` program). Switching without Deceive would leave it running, its tray icon saying
+/// offline while the player shows online. A test profile only sees copies inside its own folders,
+/// as with games. Only this Windows session counts: another account's Deceive changes nothing
+/// for this player, and couldn't be closed anyway.
+fn other_deceive_running(chosen: Option<&Path>) -> bool {
+    let own = profile::name().and_then(|_| profile::riot_data().parent().map(Path::to_path_buf));
+    let closed: Vec<u32> = chosen.map(deceive_procs).unwrap_or_default().iter().map(|p| p.pid).collect();
+    procs::scan(deceive_named)
+        .iter()
+        .any(|p| p.in_this_session() && own.as_deref().is_none_or(|dir| p.inside(dir)) && !closed.contains(&p.pid))
+}
+
 /// Switches to `nickname`. `launch` is a game's id (`valorant.live`) for the client to open once
 /// the account is signed in, or None for the client alone.
-pub fn run(store: &Store, nickname: &str, launch: Option<&str>) -> Result<(), String> {
+pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<&Deceive>) -> Result<(), String> {
     let gone = || "This account is no longer saved.".to_string();
     let username = store.username(nickname).ok_or_else(gone)?;
     let exe = riot::client_path().ok_or("Couldn't find the Riot Client. Is it installed?")?;
     let dir = riot::client_dir(&exe).ok_or("Couldn't find the Riot Client's folder.")?;
+    // Checked before anything is closed, so a missing or changed Deceive leaves the game running.
+    // The copy stays held open from here until it has started, so it can't be swapped meanwhile.
+    let mut held = None;
+    let through = match deceive {
+        Some(d) if d.on => {
+            held = Some(deceive::verify(&d.exe, &d.sha256).map_err(|e| match e {
+                Unusable::Missing => {
+                    "Couldn't find Deceive. Turn \"Appear offline with Deceive\" off and on in \
+                    Settings to choose it again."
+                }
+                Unusable::Changed => {
+                    "Deceive has changed since you chose it, so it wasn't started. Turn \"Appear \
+                    offline with Deceive\" off and on in Settings to choose it again."
+                }
+            })?);
+            let args = riot::deceive_args(launch).ok_or("Deceive can't open the chosen game.")?;
+            Some((d.exe.as_path(), args))
+        }
+        _ => {
+            if other_deceive_running(deceive.map(|d| d.exe.as_path())) {
+                return Err("Deceive is running, and switching would show you online. Turn on \"Appear offline \
+                    with Deceive\" in Settings, or close Deceive first."
+                    .into());
+            }
+            None
+        }
+    };
 
     let games = running_games();
     let names_of_games = names(&games);
@@ -68,26 +143,53 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>) -> Result<(), St
     if !procs::close(&game_procs, GAME_GRACE) {
         return Err(format!("{names_of_games} didn't close, so the account wasn't switched."));
     }
+    // A Deceive left from an earlier switch would stop a new one at its "close the Riot Client?"
+    // question, or attach itself to the new client. It keeps nothing worth saving.
+    if let Some(d) = deceive {
+        if !procs::close(&deceive_procs(&d.exe), Duration::ZERO) {
+            return Err("Deceive didn't close, so the account wasn't switched.".into());
+        }
+    }
     // The client keeps no unsaved work, and closing its window only hides it in the tray.
     if !procs::close(&procs::find(riot::CLIENT_EXES, &dir), Duration::ZERO) {
         return Err("The Riot Client didn't close, so the account wasn't switched.".into());
     }
-    let mut client = Command::new(&exe);
-    client.current_dir(&dir);
-    if let Some(args) = launch.and_then(riot::launch_args) {
-        client.args(args);
-    }
-    client.spawn().map_err(|e| format!("Couldn't start the Riot Client ({e})."))?;
+    let starter = match &through {
+        Some((deceive, args)) => {
+            let mut cmd = Command::new(deceive);
+            if let Some(folder) = deceive.parent() {
+                cmd.current_dir(folder);
+            }
+            cmd.args(args);
+            let started = cmd.spawn().map_err(|e| format!("Couldn't start Deceive ({e})."));
+            drop(held.take());
+            Some(started?)
+        }
+        None => {
+            let mut client = Command::new(&exe);
+            client.current_dir(&dir);
+            if let Some(args) = launch.and_then(riot::launch_args) {
+                client.args(args);
+            }
+            client.spawn().map_err(|e| format!("Couldn't start the Riot Client ({e})."))?;
+            None
+        }
+    };
 
     let ui = Automation::new()?;
     let windows = || procs::windows_of(&procs::find(riot::CLIENT_UI_EXES, &dir));
-    let form = ui.wait_for_form(windows, SIGNIN_TIMEOUT).map_err(|e| match e {
+    // Deceive shows its own message and ends when it can't start the client; waiting the full two
+    // minutes after that would only blame the client.
+    let starter = RefCell::new(starter);
+    let ended = || starter.borrow_mut().as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None)));
+    let form = ui.wait_for_form(windows, ended, SIGNIN_TIMEOUT).map_err(|e| match e {
         WaitError::Timeout { window: true } => {
             "The Riot Client didn't show its sign-in screen. If it signed straight in, \
             sign out in the client and untick \"Stay signed in\", then switch again."
                 .to_string()
         }
         WaitError::Timeout { window: false } => "The Riot Client didn't open within 2 minutes.".to_string(),
+        WaitError::Gone => "Deceive closed before the Riot Client opened, so the account wasn't switched.".to_string(),
     })?;
     let form = ui.settled(form).ok_or("The Riot sign-in screen closed before it could be filled in.")?;
 

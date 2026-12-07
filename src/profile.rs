@@ -80,6 +80,21 @@ pub fn install_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Programs").join("AccountSwitcher"))
 }
 
+/// The app's own files: `%LOCALAPPDATA%\AccountSwitcher`, which only the user (and the PC's
+/// administrators) can change. A test profile has only its own test folder, or none.
+pub fn data_dir() -> Option<PathBuf> {
+    if name().is_some() {
+        return test_dir("ACCOUNTSWITCHER_DATA_DIR");
+    }
+    std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("AccountSwitcher"))
+}
+
+/// A file holding Deceive's release list as GitHub's API gives it, read instead of GitHub (tests
+/// only).
+pub fn deceive_releases() -> Option<PathBuf> {
+    test_dir("ACCOUNTSWITCHER_DECEIVE_RELEASES")
+}
+
 /// A folder holding `latest.json` and the release files, read instead of GitHub (tests only).
 pub fn update_feed() -> Option<PathBuf> {
     test_dir("ACCOUNTSWITCHER_UPDATE_FEED")

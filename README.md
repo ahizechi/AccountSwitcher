@@ -10,7 +10,7 @@ League of Legends or Teamfight Tactics for you once you're in.
 
 <p>
   <img src="docs/flyout.png" width="320" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked, Add account, Settings, and a choice of game to open: None, VAL, LOL or TFT">
-  <img src="docs/settings.png" width="320" alt="AccountSwitcher settings: theme, accent colour, Show usernames, Ask before closing a game, Start with Windows, the version number and Quit">
+  <img src="docs/settings.png" width="320" alt="AccountSwitcher settings: theme, accent colour, Show usernames, Ask before closing a game, Appear offline with Deceive, Start with Windows, the version number and Quit">
 </p>
 
 ## Download
@@ -36,6 +36,13 @@ the clock.
 - **Change or remove an account:** click the pencil next to it.
 - **Settings:** choose a light or dark look and a colour, hide usernames (handy when streaming), and choose whether
   it starts with Windows.
+- **Appear offline:** if you use [Deceive](https://github.com/molenzwiebel/Deceive), turn on **Appear offline with
+  Deceive** in Settings and choose `Deceive.exe`. Each switch then starts the Riot Client through Deceive, so you
+  stay offline. When you choose it, AccountSwitcher checks it against Deceive's official releases on GitHub (this
+  needs an internet connection) and keeps its own copy, which it checks again before every switch. After you update
+  Deceive, turn the setting off and on again and choose the new one. If Deceive is running but the setting is off,
+  switching stops and tells you, so you aren't signed in online. Deceive is a separate program that you download
+  yourself, and it shows its own messages.
 
 Good to know:
 
@@ -58,6 +65,7 @@ doesn't collect anything about you.
 
 1. Open AccountSwitcher, go to **Settings**, turn off **Start with Windows**, then click **Quit**.
 2. Press **Win + R**, paste `%LOCALAPPDATA%\Programs\AccountSwitcher`, press Enter, and delete the folder that opens.
+   If you used Deceive with it, do the same for `%LOCALAPPDATA%\AccountSwitcher`, which holds its copy of Deceive.
 3. To remove your saved accounts too: open **Credential Manager** from the Start menu, choose **Windows
    Credentials**, and remove the entries starting with `AccountSwitcher:`.
 

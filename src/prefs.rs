@@ -19,6 +19,13 @@ pub const SHOW_USERNAMES: &str = "ShowUsernames";
 /// What the Riot Client opens after sign-in: empty for nothing, else `<product>.<patchline>`
 /// as named by Riot's Metadata folder (`valorant.live`).
 pub const LAUNCH: &str = "LaunchAfterSignIn";
+/// 1 starts the Riot Client through Deceive, which shows the player as offline in Riot's chat.
+pub const USE_DECEIVE: &str = "UseDeceive";
+/// AccountSwitcher's own copy of the Deceive program the player chose (see `deceive`). Kept when
+/// Deceive is turned off, so a copy left running from an earlier switch is still closed.
+pub const DECEIVE_PATH: &str = "DeceivePath";
+/// That copy's SHA-256, lower-case hex, checked before every start.
+pub const DECEIVE_SHA256: &str = "DeceiveSha256";
 /// The panel's colours: "light", "dark", or anything else (usually absent) to follow Windows.
 pub const APPEARANCE: &str = "Appearance";
 /// The accent colour's name ("blue", "violet", ...), or absent for Windows' accent.

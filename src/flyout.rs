@@ -175,6 +175,10 @@ pub fn load(app: &mut App) {
     app.ui.last = prefs::get_string(prefs::LAST_ACCOUNT).filter(|l| app.ui.accounts.iter().any(|a| a.nickname == *l));
     app.ui.launch = prefs::get_string(prefs::LAUNCH).filter(|id| riot::LAUNCH_TARGETS.iter().any(|g| g.2 == id));
     app.ui.ask = prefs::get_bool(prefs::ASK_BEFORE_CLOSING, false);
+    app.ui.deceive_path = prefs::get_string(prefs::DECEIVE_PATH).filter(|p| !p.is_empty());
+    app.ui.deceive_sha256 = prefs::get_string(prefs::DECEIVE_SHA256).filter(|h| h.len() == 64);
+    let chosen = app.ui.deceive_path.is_some() && app.ui.deceive_sha256.is_some();
+    app.ui.deceive = chosen && prefs::get_bool(prefs::USE_DECEIVE, false);
     app.ui.show_usernames = prefs::get_bool(prefs::SHOW_USERNAMES, true);
     app.ui.startup = prefs::starts_with_windows();
 }

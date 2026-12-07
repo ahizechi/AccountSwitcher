@@ -51,6 +51,8 @@ pub enum Act {
     /// Show the Riot usernames in the account list.
     Usernames,
     Startup,
+    /// Start the Riot Client through Deceive (turning it on asks for the program first).
+    Deceive,
     Quit,
     /// Close the running game and sign in (the confirm view).
     Confirm,
@@ -86,6 +88,7 @@ impl Act {
             Act::Remove => 9,
             Act::Settings => 10,
             Act::CheckUpdates => 12,
+            Act::Deceive => 13,
         }
     }
 }
@@ -334,6 +337,14 @@ pub struct Ui {
     /// The product id opened after sign-in (always one of `riot::LAUNCH_TARGETS`), or None.
     pub launch: Option<String>,
     pub ask: bool,
+    /// Start the Riot Client through Deceive.
+    pub deceive: bool,
+    /// AccountSwitcher's copy of the Deceive program chosen in Settings, kept while Deceive is off.
+    pub deceive_path: Option<String>,
+    /// That copy's SHA-256, lower-case hex.
+    pub deceive_sha256: Option<String>,
+    /// A chosen Deceive is being checked with GitHub.
+    pub deceive_checking: bool,
     pub show_usernames: bool,
     pub startup: bool,
     /// An index of `APPEARANCES`.
@@ -377,6 +388,10 @@ impl Ui {
             busy: None,
             launch: None,
             ask: false,
+            deceive: false,
+            deceive_path: None,
+            deceive_sha256: None,
+            deceive_checking: false,
             show_usernames: true,
             startup: false,
             appearance: 0,
@@ -491,6 +506,7 @@ impl Ui {
         match &self.view {
             View::Form(f) => f.error.clone(),
             View::Confirm { nickname, games, count } => Some(confirm_text(nickname, games, *count).1),
+            View::Settings if self.deceive_checking => Some(DECEIVE_CHECKING.into()),
             View::Main | View::Settings => self.busy.as_ref().map(|n| format!("Signing in to {n}")),
         }
     }
@@ -609,6 +625,7 @@ pub enum Anim {
     Ask = 10,
     Startup = 11,
     Usernames = 12,
+    Deceive = 13,
     /// Focus ring of text box n: this plus n.
     Focus = 20,
     /// The window's height, opacity and rise as it opens.
@@ -629,6 +646,10 @@ const K_APPEARANCE: u32 = Anim::Appearance as u32;
 const K_ASK: u32 = Anim::Ask as u32;
 const K_USERNAMES: u32 = Anim::Usernames as u32;
 const K_STARTUP: u32 = Anim::Startup as u32;
+const K_DECEIVE: u32 = Anim::Deceive as u32;
+
+/// Shown in Settings while a chosen Deceive is checked with GitHub.
+const DECEIVE_CHECKING: &str = "Checking Deceive with GitHub\u{2026}";
 
 /// Canvas: draws when painting, always measures and records hit areas.
 struct Cv<'a, 'b> {
@@ -1184,8 +1205,12 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
     y += c.divider(y);
     y += c.toggle(y, K_USERNAMES, "Show usernames", ui.show_usernames, Act::Usernames) + 2.0;
     y += c.toggle(y, K_ASK, "Ask before closing a game", ui.ask, Act::Ask) + 2.0;
+    y += c.toggle(y, K_DECEIVE, "Appear offline with Deceive", ui.deceive, Act::Deceive) + 2.0;
     y += c.toggle(y, K_STARTUP, "Start with Windows", ui.startup, Act::Startup);
     y += 6.0;
+    if ui.deceive_checking {
+        y += 2.0 + c.para(DECEIVE_CHECKING, Font::Small, EDGE, y + 2.0, WIDTH - 2.0 * EDGE, c.t.muted) + 4.0;
+    }
     y += c.error(y, &ui.error);
     y + c.settings_footer(y, &ui.updates)
 }

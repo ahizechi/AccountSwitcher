@@ -61,4 +61,40 @@ END
             "cargo:warning=rc.exe not found or failed: accountswitcher.exe is built without its icon and manifest"
         );
     }
+
+    // The tests' stand-in names Deceive as its product, as the real Deceive.exe does, because the
+    // app only accepts a program that does. The other roles it plays never read it.
+    let fake_info = r#"1 VERSIONINFO
+FILEVERSION 1,18,0,0
+PRODUCTVERSION 1,18,0,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "000004b0"
+        BEGIN
+            VALUE "FileDescription", "Test stand-in"
+            VALUE "ProductName", "Deceive"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0, 1200
+    END
+END
+"#;
+    let fake_rc = out_dir.join("fakeriot.rc");
+    std::fs::write(&fake_rc, fake_info).expect("write fakeriot.rc");
+    let fake_res = out_dir.join("fakeriot.res");
+    let fake_ok = Command::new("rc.exe")
+        .args(["/nologo", "/fo"])
+        .arg(&fake_res)
+        .arg(&fake_rc)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if fake_ok {
+        println!("cargo:rustc-link-arg-bin=fakeriot={}", fake_res.display());
+    }
 }

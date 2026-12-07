@@ -5,6 +5,7 @@
 
 pub mod accounts;
 pub mod creds;
+pub mod deceive;
 pub mod install;
 pub mod json;
 pub mod prefs;

@@ -1,3 +1,4 @@
+// e2e: the real debug build on a hidden desktop, with only the Riot Client faked (tests/bin/fakeriot.rs).
 //! End-to-end tests: the real app (debug build) driven the way a person or a screen reader would,
 //! against a stand-in Riot Client.
 //!
@@ -11,6 +12,7 @@
 mod desktop;
 
 use std::collections::HashMap;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -191,9 +193,14 @@ impl Harness {
         );
         std::fs::write(meta.join("valorant.live.product_settings.yaml"), yaml).unwrap();
         std::fs::create_dir_all(root.join("record")).unwrap();
+        // Deceive's releases on GitHub, as its API lists them: the stand-in is the latest.
+        let releases = root.join("deceive-releases.json");
+        std::fs::write(&releases, deceive_releases(&std::fs::read(FAKE).unwrap(), &altered_deceive())).unwrap();
         let env = vec![
             ("ACCOUNTSWITCHER_PROFILE".to_string(), name.clone()),
             ("ACCOUNTSWITCHER_RIOT_DATA".to_string(), riot.display().to_string()),
+            ("ACCOUNTSWITCHER_DATA_DIR".to_string(), root.join("data").display().to_string()),
+            ("ACCOUNTSWITCHER_DECEIVE_RELEASES".to_string(), releases.display().to_string()),
             ("FAKERIOT_RECORD".to_string(), root.join("record").display().to_string()),
         ];
         let tray = FakeTray::start(&desktop);
@@ -668,12 +675,19 @@ fn messages_from_other_programs_carry_nothing_the_app_trusts() {
     // The messages worker threads use to report back, with made-up payloads.
     unsafe {
         let main = h.window(h.pid(), "AccountSwitcherTray").unwrap();
-        for msg in [WM_APP + 2, WM_APP + 8] {
+        for msg in [WM_APP + 2, WM_APP + 8, WM_APP + 9] {
             PostMessageW(Some(main), msg, WPARAM(0), LPARAM(0x10)).unwrap();
         }
     }
     std::thread::sleep(Duration::from_millis(500));
     assert!(!h.app.as_ref().unwrap().wait(Duration::ZERO), "the app ended");
+    // Only the app's own toggle opens the dialog for choosing Deceive.
+    let dialog = h.desktop.windows_of(h.pid()).into_iter().any(|w| unsafe {
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(w, &mut class);
+        String::from_utf16_lossy(&class[..n as usize]) == "#32770"
+    });
+    assert!(!dialog, "another program opened the Open dialog");
     // A real switch still reports back.
     h.press("Sign in to Daily");
     assert!(wait(60, || !h.record("signin.txt").is_empty()), "nothing was submitted");
@@ -746,6 +760,419 @@ fn accounts_cannot_be_switched_to_while_signing_in() {
     assert_eq!(h.control("Edit Smurf").unwrap().3 & STATE_SYSTEM_UNAVAILABLE.0 as i32, 0, "editing stays on");
     assert!(h.status().contains("Signing in to Daily"));
     assert!(wait(60, || !h.record("signin.txt").is_empty()));
+}
+
+// ---- Deceive ---------------------------------------------------------------------------------
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    update::hex(&update::sha256(bytes).unwrap())
+}
+
+/// The stand-in with something added: it still calls itself Deceive, but isn't the same file.
+fn altered_deceive() -> Vec<u8> {
+    let mut bytes = std::fs::read(FAKE).unwrap();
+    bytes.extend_from_slice(b"altered");
+    bytes
+}
+
+/// Deceive's release list as GitHub's API gives it: the latest release with `official` as its
+/// `Deceive.exe`, then the kinds of entry that must count for nothing, each carrying `unofficial`'s
+/// digest: a pre-release, a draft, a file by another name and one not fully uploaded. An old
+/// release from before GitHub recorded digests has none.
+fn deceive_releases(official: &[u8], unofficial: &[u8]) -> String {
+    let other = sha256_hex(unofficial);
+    let asset = |name: &str, state: &str, digest: Option<&str>| {
+        let d = digest.map(|d| format!(", \"digest\": \"sha256:{d}\"")).unwrap_or_default();
+        format!("{{\"name\": \"{name}\", \"state\": \"{state}\", \"size\": 1{d}}}")
+    };
+    let release = |tag: &str, draft: bool, pre: bool, assets: Vec<String>| {
+        format!(
+            "{{\"tag_name\": \"{tag}\", \"draft\": {draft}, \"prerelease\": {pre}, \"body\": \"Notes with \\\"quotes\\\" \
+            and \\u00e9\", \"assets\": [{}]}}",
+            assets.join(", ")
+        )
+    };
+    let list = [
+        release("v1.18.0", false, false, vec![asset("Deceive.exe", "uploaded", Some(&sha256_hex(official)))]),
+        release("v1.17.0", false, false, vec![asset("Deceive.exe", "uploaded", None)]),
+        release("v1.19.0-beta", false, true, vec![asset("Deceive.exe", "uploaded", Some(&other))]),
+        release("v1.19.0", true, false, vec![asset("Deceive.exe", "uploaded", Some(&other))]),
+        release("v1.16.0", false, false, vec![asset("Other.exe", "uploaded", Some(&other))]),
+        release("v1.15.0", false, false, vec![asset("Deceive.exe", "starter", Some(&other))]),
+    ];
+    format!("[{}]", list.join(", "))
+}
+
+impl Harness {
+    /// A stand-in Deceive where a download might sit: a folder with a space and an accent. Tests
+    /// run side by side, and Deceive copies are told apart by name, so each test's has its own.
+    fn deceive(&self) -> PathBuf {
+        self.deceive_in(r"Downloads\Déceive 1.18")
+    }
+
+    fn deceive_in(&self, folder: &str) -> PathBuf {
+        let exe = self.root.join(folder).join(format!("Deceive-{}.exe", self.name));
+        copy(FAKE, &exe);
+        exe
+    }
+
+    /// Deceive on, as if `exe` were the app's checked copy (the stand-in's digest when it is missing).
+    fn use_deceive(&self, exe: &Path) {
+        let bytes = std::fs::read(exe).unwrap_or_else(|_| std::fs::read(FAKE).unwrap());
+        self.set_string("DeceivePath", &exe.display().to_string());
+        self.set_string("DeceiveSha256", &sha256_hex(&bytes));
+        self.set_dword("UseDeceive", 1);
+    }
+
+    /// The app's own folder for its copies of Deceive.
+    fn deceive_copies(&self) -> PathBuf {
+        self.root.join(r"data\Deceive")
+    }
+
+    /// Copies of the program at `exe` running now.
+    fn running_from(&self, exe: &Path) -> usize {
+        let name = exe.file_name().unwrap().to_string_lossy().to_string();
+        accountswitcher::procs::scan(|n| n.eq_ignore_ascii_case(&name))
+            .iter()
+            .filter(|p| p.image.as_deref().is_some_and(|i| i.as_os_str().eq_ignore_ascii_case(exe.as_os_str())))
+            .count()
+    }
+
+    /// Opens the panel the way starting the app again does.
+    fn reopen(&self) {
+        let second = self.spawn(Path::new(APP), &[]);
+        assert!(second.wait(Duration::from_secs(10)));
+        assert!(wait(10, || self.panel_open()), "the panel didn't open");
+    }
+
+    /// The Open dialog the app shows, once it is up.
+    fn open_dialog(&self) -> HWND {
+        let mut found = None;
+        let up = wait(15, || {
+            found = self.desktop.windows_of(self.pid()).into_iter().find(|h| unsafe {
+                let mut class = [0u16; 32];
+                let n = GetClassNameW(*h, &mut class);
+                String::from_utf16_lossy(&class[..n as usize]) == "#32770"
+            });
+            found.is_some()
+        });
+        assert!(up, "no Open dialog");
+        found.unwrap()
+    }
+
+    /// Types `path` into the dialog's file name box and presses Open.
+    fn choose_in_dialog(&self, dialog: HWND, path: &Path) {
+        unsafe {
+            // The file name box: an Edit inside the ComboBoxEx (control 1148) inside its ComboBox.
+            let combo = GetDlgItem(Some(dialog), 1148).expect("file name box");
+            let inner = FindWindowExW(Some(combo), None, w!("ComboBox"), PCWSTR::null()).expect("combo box");
+            let edit = FindWindowExW(Some(inner), None, w!("Edit"), PCWSTR::null()).expect("edit box");
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(wide.as_ptr() as isize)));
+            // IDOK, as pressing Open does.
+            PostMessageW(Some(dialog), WM_COMMAND, WPARAM(1), LPARAM(0)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn switching_through_deceive_starts_the_client_through_it() {
+    let mut h = Harness::new("deceive");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.add_account("Smurf", "sample-alt", "made-up-2");
+    let deceive = h.deceive();
+    h.use_deceive(&deceive);
+    h.set_string("LaunchAfterSignIn", "valorant.live");
+    h.launch(&["--open"]);
+
+    // Each switch starts a new Deceive (with the game in Deceive's own words), which starts the
+    // client pointed at its chat proxy. The one left from the switch before is closed first, so
+    // the new one never finds another copy running.
+    let rounds = [
+        (
+            "Sign in to Daily",
+            None,
+            "VALORANT --game-patchline live",
+            "--launch-product=valorant --launch-patchline=live --allow-direct-launch",
+        ),
+        (
+            "Sign in to Smurf",
+            Some("League of Legends"),
+            "LoL --game-patchline live",
+            "--launch-product=league_of_legends --launch-patchline=live --allow-direct-launch",
+        ),
+        ("Sign in to Daily", Some("None"), "RiotClient", ""),
+    ];
+    for (i, (account, game, args, launch)) in rounds.iter().enumerate() {
+        if i > 0 {
+            h.reopen();
+        }
+        if let Some(game) = game {
+            h.press(&format!("Launch after sign-in: {game}"));
+        }
+        h.press(account);
+        assert!(wait(60, || h.record("signin.txt").lines().count() == i + 1), "round {i}: nothing was submitted");
+        let deceived = h.record("deceive.txt");
+        assert_eq!(deceived.lines().nth(i), Some(format!("{args}|others=0").as_str()), "round {i}");
+        let services = h.record("services.txt");
+        let want = format!("--client-config-url=http://127.0.0.1:1 {launch}");
+        assert_eq!(services.lines().nth(i), Some(want.trim_end()), "round {i}");
+        assert_eq!(h.running_from(&deceive), 1, "round {i}: Deceive copies running");
+    }
+    assert!(h.record("signin.txt").lines().all(|l| l.ends_with("remember=false")));
+}
+
+#[test]
+fn deceive_ending_early_is_reported_without_waiting_for_the_client() {
+    let mut h = Harness::new("deceivefail");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    let deceive = h.deceive();
+    h.use_deceive(&deceive);
+    h.set_env("FAKERIOT_MODE", "deceive-fails");
+    h.launch(&["--open"]);
+    let started = Instant::now();
+    h.press("Sign in to Daily");
+    assert!(wait(10, || !h.record("deceive.txt").is_empty()), "Deceive wasn't started");
+    let reported = wait(20, || {
+        if !h.panel_open() {
+            h.reopen();
+        }
+        h.status().contains("Deceive closed before the Riot Client opened")
+    });
+    assert!(reported, "status: {:?}", h.status());
+    assert!(started.elapsed() < Duration::from_secs(30), "the switch waited for a client that wasn't coming");
+    assert_eq!(h.record("services.txt"), "", "a client was started anyway");
+    assert_eq!(h.record("signin.txt"), "");
+    assert_eq!(h.setting("LastAccount"), None);
+}
+
+#[test]
+fn a_missing_deceive_is_reported_before_anything_closes() {
+    let mut h = Harness::new("deceivegone");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.use_deceive(&h.root.join(r"Downloads\moved").join(format!("Deceive-{}.exe", h.name)));
+    let game = h.spawn(&h.root.join(r"Riot Games\VALORANT\live\FakeGame.exe"), &[]);
+    assert!(wait(10, || !h.desktop.windows_of(game.pid).is_empty()));
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    let reported = wait(20, || {
+        if !h.panel_open() {
+            h.reopen();
+        }
+        h.status().contains("Couldn't find Deceive")
+    });
+    assert!(reported, "status: {:?}", h.status());
+    assert!(!game.wait(Duration::ZERO), "the game was closed for a switch that couldn't happen");
+    assert_eq!(h.record("closed.txt"), "");
+    assert_eq!(h.record("services.txt"), "");
+}
+
+impl Harness {
+    /// Presses the Deceive toggle and chooses `file` in the Open dialog that follows.
+    fn choose_deceive(&self, file: &Path) {
+        self.press("Appear offline with Deceive");
+        let dialog = self.open_dialog();
+        // The panel closes while the dialog is up, which clears any earlier message.
+        assert!(wait(10, || !self.panel_open()), "the panel stayed open");
+        self.choose_in_dialog(dialog, file);
+    }
+
+    fn deceive_on(&self) -> bool {
+        self.control("Appear offline with Deceive").is_some_and(|c| c.3 & STATE_CHECKED != 0)
+    }
+}
+
+#[test]
+fn turning_deceive_on_accepts_only_an_official_deceive() {
+    let mut h = Harness::new("deceivepick");
+    let deceive = h.deceive();
+    let folder = deceive.parent().unwrap().to_path_buf();
+    let notes = folder.join("README.txt");
+    std::fs::write(&notes, "not a program").unwrap();
+    // Another program named like Deceive, and the stand-in with something added: it still calls
+    // itself Deceive, but no Deceive release is that file.
+    let impostor = folder.join(format!("Deceive-{}-impostor.exe", h.name));
+    copy(APP, &impostor);
+    let altered = folder.join(format!("Deceive-{}-altered.exe", h.name));
+    std::fs::write(&altered, altered_deceive()).unwrap();
+    h.launch(&["--settings"]);
+    assert!(!h.deceive_on());
+
+    // Cancelling changes nothing.
+    h.press("Appear offline with Deceive");
+    let dialog = h.open_dialog();
+    unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0)).unwrap() }; // IDCANCEL
+    assert!(wait(10, || h.panel_open() && h.view().as_deref() == Some("Settings")), "Settings didn't come back");
+    assert!(!h.deceive_on());
+    assert_eq!(h.setting("UseDeceive"), None);
+
+    let refused =
+        [(&notes, "isn't Deceive"), (&impostor, "isn't Deceive"), (&altered, "isn't an official Deceive release")];
+    for (wrong, says) in refused {
+        h.choose_deceive(wrong);
+        assert!(wait(10, || h.panel_open() && h.status().contains(says)), "{}: {:?}", wrong.display(), h.status());
+        assert!(!h.deceive_on());
+        assert_eq!(h.setting("DeceivePath"), None, "{} was saved", wrong.display());
+    }
+
+    // Without GitHub's list nothing can be checked, so nothing is accepted.
+    let releases = h.root.join("deceive-releases.json");
+    let away = h.root.join("deceive-releases.away");
+    std::fs::rename(&releases, &away).unwrap();
+    h.choose_deceive(&deceive);
+    let offline = "Couldn't check Deceive with GitHub";
+    assert!(wait(10, || h.panel_open() && h.status().contains(offline)), "status: {:?}", h.status());
+    assert!(!h.deceive_on());
+    assert_eq!(h.setting("DeceivePath"), None);
+    std::fs::rename(&away, &releases).unwrap();
+
+    // The real thing turns it on, and what is kept is the app's own copy of exactly that file.
+    h.choose_deceive(&deceive);
+    assert!(wait(10, || h.panel_open() && h.deceive_on()), "not turned on; status: {:?}", h.status());
+    let hash = sha256_hex(&std::fs::read(&deceive).unwrap());
+    let kept = h.setting("DeceivePath").map(PathBuf::from).expect("no copy saved");
+    assert_eq!(kept, h.deceive_copies().join(&hash[..16]).join(deceive.file_name().unwrap()));
+    assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(&deceive).unwrap());
+    assert_eq!(h.setting("DeceiveSha256"), Some(hash));
+    assert_eq!(h.setting("UseDeceive").as_deref(), Some("1"));
+    assert_eq!(h.status(), "", "a message is left over");
+
+    // Turning it off keeps the copy, so one left running is still closed next time.
+    h.press("Appear offline with Deceive");
+    assert!(wait(5, || !h.deceive_on()));
+    assert_eq!(h.setting("UseDeceive").as_deref(), Some("0"));
+    assert_eq!(h.setting("DeceivePath").map(PathBuf::from), Some(kept));
+}
+
+#[test]
+fn a_chosen_deceive_runs_from_the_apps_own_copy() {
+    let mut h = Harness::new("deceivecopy");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    let download = h.deceive();
+    h.launch(&["--settings"]);
+    h.choose_deceive(&download);
+    assert!(wait(10, || h.panel_open() && h.deceive_on()), "not turned on; status: {:?}", h.status());
+    let kept = h.setting("DeceivePath").map(PathBuf::from).unwrap();
+    // The download can go, or be swapped for anything: only the checked copy is used.
+    std::fs::remove_file(&download).unwrap();
+    h.press("Back from Settings");
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
+    assert_eq!(h.record("deceive.txt").lines().next(), Some("RiotClient|others=0"));
+    assert_eq!(h.running_from(&kept), 1, "Deceive isn't running from the app's copy");
+}
+
+#[test]
+fn a_changed_deceive_is_never_started() {
+    let mut h = Harness::new("deceivechanged");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    let deceive = h.deceive();
+    h.use_deceive(&deceive);
+    // Replaced after it was chosen by a program that still calls itself Deceive.
+    let mut bytes = std::fs::read(&deceive).unwrap();
+    bytes.extend_from_slice(b"swapped");
+    std::fs::write(&deceive, bytes).unwrap();
+    let game = h.spawn(&h.root.join(r"Riot Games\VALORANT\live\FakeGame.exe"), &[]);
+    assert!(wait(10, || !h.desktop.windows_of(game.pid).is_empty()));
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    let reported = wait(20, || {
+        if !h.panel_open() {
+            h.reopen();
+        }
+        h.status().contains("Deceive has changed since you chose it")
+    });
+    assert!(reported, "status: {:?}", h.status());
+    assert!(!game.wait(Duration::ZERO), "the game was closed for a switch that couldn't happen");
+    assert_eq!(h.record("deceive.txt"), "", "the changed program was started");
+    assert_eq!(h.record("services.txt"), "");
+}
+
+#[test]
+fn deceive_cant_be_changed_while_held_and_still_starts() {
+    let h = Harness::new("deceivehold");
+    let exe = h.deceive();
+    let hash = sha256_hex(&std::fs::read(&exe).unwrap());
+    let other = sha256_hex(b"something else");
+    use accountswitcher::deceive::{verify, Unusable};
+    assert_eq!(verify(&exe, &other).err(), Some(Unusable::Changed));
+    assert_eq!(verify(&exe.with_file_name("gone.exe"), &hash).err(), Some(Unusable::Missing));
+
+    let held = verify(&exe, &hash).expect("the stand-in didn't verify");
+    assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_err(), "it could be written while held");
+    assert!(std::fs::rename(&exe, exe.with_extension("old")).is_err(), "it could be replaced while held");
+    assert!(std::fs::remove_file(&exe).is_err(), "it could be deleted while held");
+    // Windows can still start it, as a switch does while holding it.
+    let record = h.root.join("record").display().to_string();
+    let env = [("FAKERIOT_MODE", "deceive-fails"), ("FAKERIOT_RECORD", record.as_str())];
+    let started = h.desktop.spawn(&exe, &["RiotClient"], &env).expect("couldn't start the held program");
+    assert!(started.wait(Duration::from_secs(10)));
+    assert_eq!(h.record("deceive.txt").trim_end(), "RiotClient|others=0");
+    drop(held);
+    assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_ok(), "still locked after it was let go");
+}
+
+#[test]
+fn switching_without_deceive_still_closes_a_copy_left_running() {
+    let mut h = Harness::new("deceiveoff");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    let deceive = h.deceive();
+    h.use_deceive(&deceive);
+    h.set_dword("UseDeceive", 0);
+    // A Deceive started by hand from another copy of the same download, still waiting on its client.
+    let other = h.deceive_in("Desktop");
+    let left = h.spawn(&other, &["VALORANT"]);
+    assert!(wait(20, || h.record("client.txt").contains("shown")), "the earlier client didn't start");
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
+    assert!(left.wait(Duration::from_secs(10)), "the earlier Deceive is still running");
+    let services: Vec<String> = h.record("services.txt").lines().map(String::from).collect();
+    assert_eq!(services.last().map(String::as_str), Some(""), "the client was started through Deceive: {services:?}");
+}
+
+#[test]
+fn a_deceive_started_by_hand_stops_a_switch_that_would_show_the_player_online() {
+    let mut h = Harness::new("deceivehand");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    // Deceive started by hand, with nothing chosen in Settings, and its game running.
+    let by_hand = h.deceive();
+    let deceive = h.spawn(&by_hand, &["VALORANT"]);
+    assert!(wait(20, || h.record("client.txt").contains("shown")), "Deceive's client didn't start");
+    let game = h.spawn(&h.root.join(r"Riot Games\VALORANT\live\FakeGame.exe"), &[]);
+    assert!(wait(10, || !h.desktop.windows_of(game.pid).is_empty()));
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    let reported = wait(20, || {
+        if !h.panel_open() {
+            h.reopen();
+        }
+        h.status().contains("Deceive is running")
+    });
+    assert!(reported, "status: {:?}", h.status());
+    assert!(!deceive.wait(Duration::ZERO), "Deceive was closed");
+    assert!(!game.wait(Duration::ZERO), "the game was closed for a switch that didn't happen");
+    assert_eq!(h.record("services.txt").lines().count(), 1, "a client was started without Deceive");
+    assert_eq!(h.record("signin.txt"), "");
+    assert_eq!(h.setting("LastAccount"), None);
+
+    // Turned off with another copy chosen, the one started by hand still isn't closed silently.
+    h.use_deceive(&h.root.join(r"Downloads\other").join(format!("Deceive-{}-other.exe", h.name)));
+    h.set_dword("UseDeceive", 0);
+    h.reopen();
+    h.press("Sign in to Daily");
+    // The flyout closes as the switch starts, which clears the first message.
+    assert!(wait(10, || !h.panel_open()), "the switch didn't start");
+    let reported = wait(20, || {
+        if !h.panel_open() {
+            h.reopen();
+        }
+        h.status().contains("Deceive is running")
+    });
+    assert!(reported, "status: {:?}", h.status());
+    assert!(!deceive.wait(Duration::ZERO), "Deceive was closed");
+    assert_eq!(h.record("services.txt").lines().count(), 1, "a client was started without Deceive");
+    assert_eq!(h.record("signin.txt"), "");
 }
 
 // ---- Mouse, keys, settings and quitting ------------------------------------------------------
