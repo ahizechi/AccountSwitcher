@@ -221,6 +221,12 @@ pub fn run(dir: &str) {
     u.view = View::Settings;
     u.hover = Some(Act::ChooseDeceive);
     shots.push(("31-settings-deceive-not-chosen-hover", u, dark, 1.0));
+    // The README's pair (docs/flyout.png, docs/settings.png): at 2x, so they stay sharp when the
+    // README shows them at the same height.
+    shots.push(("32-readme-main-200pct", sample(), dark, 2.0));
+    let mut u = sample();
+    u.view = View::Settings;
+    shots.push(("33-readme-settings-200pct", u, dark, 2.0));
     for (name, mut ui, t, scale) in shots {
         let path = dir.join(format!("{name}.png"));
         match render(&g, &mut ui, &t, scale, &path) {

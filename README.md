@@ -9,8 +9,8 @@ Client and signs you in, so you don't have to type a username and password again
 League of Legends or Teamfight Tactics for you once you're in.
 
 <p>
-  <img src="docs/flyout.png" width="320" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked, each with an edit pencil and a drag handle; Add account, Deceive (a tick box), Settings, and a choice of game to open: None, VAL, LOL or TFT">
-  <img src="docs/settings.png" width="320" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
+  <img src="docs/flyout.png" height="376" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked, each with an edit pencil and a drag handle; Add account, Deceive (a tick box), Settings, and a choice of game to open: None, VAL, LOL or TFT">
+  <img src="docs/settings.png" height="376" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
 </p>
 
 ## Download
