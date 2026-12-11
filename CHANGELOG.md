@@ -4,6 +4,26 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-11
+
+An important update, so it installs by itself in the background.
+
+### Added
+
+- **Ranks.** Each account shows its VALORANT rank icon and RR. They're read from Riot through the signed-in Riot
+  Client, so an account's rank appears once you've switched to it; nothing goes anywhere but Riot.
+
+### Changed
+
+- **A new look.** A narrower panel with plain rows: the rank sits at the end of each row, and the pencil and drag
+  handle appear when you point at an account. What opens after sign-in is chosen from one button in the footer,
+  and the theme from a menu in Settings.
+
+### Fixed
+
+- Switching away from an account the Riot Client kept signed in ("Stay signed in") now signs it out first, so the
+  sign-in screen appears for the new account.
+
 ## [0.2.4] - 2026-12-07
 
 ### Changed
@@ -109,7 +129,8 @@ What changed in each version of AccountSwitcher, newest first.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.1...v0.2.2
