@@ -36,14 +36,17 @@ fn sample() -> Ui {
     ui
 }
 
-fn render(g: &Gfx, ui: &mut Ui, t: &Theme, scale: f32, path: &Path) -> windows::core::Result<()> {
+/// The panel as the window shows it, at the top of a picture at least `height` tall (clear below).
+fn render(g: &Gfx, ui: &mut Ui, t: &Theme, scale: f32, height: f32, path: &Path) -> windows::core::Result<()> {
     unsafe {
         // Sized exactly as the window is: the same layout and text measurement as drawing.
         let h = ui.render(g, None, t, 0);
-        let (bmp, rt) = g.bitmap_target((WIDTH * scale).round() as u32, (h * scale).round() as u32, scale)?;
+        let (bmp, rt) =
+            g.bitmap_target((WIDTH * scale).round() as u32, (h.max(height) * scale).round() as u32, scale)?;
         rt.BeginDraw();
-        rt.Clear(Some(&t.bg.f(1.0)));
+        rt.Clear(None);
         let p = Paint::new(&rt, g)?;
+        p.fill(crate::gfx::rect(0.0, 0.0, WIDTH, h), 0.0, t.bg, 1.0);
         ui.render(g, Some(&p), t, 0);
         // Outline like the DWM border on the real window.
         p.stroke(crate::gfx::rect(0.5, 0.5, WIDTH - 1.0, h - 1.0), 8.0, t.edge, 1.0, 1.0);
@@ -285,18 +288,24 @@ pub fn run(dir: &str) {
     u.keyboard = true;
     u.focus = Some(Act::Accent(2));
     shots.push(("40-focus-swatch", u, dark, 1.0));
-    // The README's pair (docs/flyout.png, docs/settings.png): at 2x, so they stay sharp when the
-    // README shows them at the same height.
-    // A fifth account makes the pair about the same height, so they show at one size side by side.
+    // The README's pair (docs/flyout.png, docs/settings.png), at 2x so they stay sharp. A fifth
+    // account brings the main panel close to Settings' height, and both are drawn on pictures of
+    // one size (clear below the shorter panel), so the README shows them at exactly one size.
     let mut u = sample();
     u.accounts.push(ranked("Duo queue", "sample-duo", 18, 64));
-    shots.push(("32-readme-main-200pct", u, dark, 2.0));
-    let mut u = sample();
-    u.view = View::Settings;
-    shots.push(("33-readme-settings-200pct", u, dark, 2.0));
+    let mut settings = sample();
+    settings.view = View::Settings;
+    let pair = u.render(&g, None, &dark, 0).max(settings.render(&g, None, &dark, 0));
     for (name, mut ui, t, scale) in shots {
         let path = dir.join(format!("{name}.png"));
-        match render(&g, &mut ui, &t, scale, &path) {
+        match render(&g, &mut ui, &t, scale, 0.0, &path) {
+            Ok(()) => log.push_str(&format!("{name}: ok\n")),
+            Err(e) => log.push_str(&format!("{name}: {e}\n")),
+        }
+    }
+    for (name, mut ui) in [("32-readme-main-200pct", u), ("33-readme-settings-200pct", settings)] {
+        let path = dir.join(format!("{name}.png"));
+        match render(&g, &mut ui, &dark, 2.0, pair, &path) {
             Ok(()) => log.push_str(&format!("{name}: ok\n")),
             Err(e) => log.push_str(&format!("{name}: {e}\n")),
         }
