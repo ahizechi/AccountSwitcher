@@ -4,6 +4,20 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-11
+
+An important update, so it installs by itself in the background.
+
+### Changed
+
+- The panel is a little wider, and each rank icon now lines up with the drag handle and the Settings button.
+- Dragging an account shows a closed hand.
+
+### Fixed
+
+- If a rank landed on the wrong account (someone signed in to another account by hand while AccountSwitcher was
+  signing in), switching to either account again now puts it right. Before, it stayed on the wrong row.
+
 ## [0.2.5] - 2026-12-11
 
 An important update, so it installs by itself in the background.
@@ -129,7 +143,8 @@ An important update, so it installs by itself in the background.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.6...HEAD
+[0.2.6]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.2...v0.2.3
