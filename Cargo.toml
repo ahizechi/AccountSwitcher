@@ -1,6 +1,6 @@
 [package]
 name = "accountswitcher"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2021"
 description = "Tray app that signs the Riot Client in to a saved account"
 license = "MIT"

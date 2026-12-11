@@ -4,6 +4,16 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-11
+
+An important update, so it installs by itself in the background.
+
+### Changed
+
+- A cleaner footer on every screen: no shaded strip or raised buttons, just a thin line above plain text that
+  lights up under the pointer. The game you open after sign-in shows as plain text with a small arrow.
+- Games are written as "Valorant", not "VALORANT".
+
 ## [0.2.6] - 2026-12-11
 
 An important update, so it installs by itself in the background.
@@ -143,7 +153,8 @@ An important update, so it installs by itself in the background.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.3...v0.2.4
