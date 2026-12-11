@@ -37,13 +37,13 @@ fn sample() -> Ui {
     ui
 }
 
-/// The panel as the window shows it. `height`: at least this tall, the main view's footer drawn
-/// that much lower (for the README pair, so both panels are one size).
+/// The panel as the window shows it. `height`: at least this tall, the main view's or the form's
+/// footer drawn that much lower (for the README pictures, so all three panels are one size).
 fn render(g: &Gfx, ui: &mut Ui, t: &Theme, scale: f32, height: f32, path: &Path) -> windows::core::Result<()> {
     unsafe {
         // Sized exactly as the window is: the same layout and text measurement as drawing.
         let h = ui.render(g, None, t, 0);
-        let gap = if ui.view == View::Main { (height - h).max(0.0) } else { 0.0 };
+        let gap = if matches!(ui.view, View::Main | View::Form(_)) { (height - h).max(0.0) } else { 0.0 };
         let full = h + gap;
         let (bmp, rt) = g.bitmap_target((WIDTH * scale).round() as u32, (full * scale).round() as u32, scale)?;
         rt.BeginDraw();
@@ -165,7 +165,7 @@ pub fn run(dir: &str) {
     u.error = Some("The Riot Client didn't open within 2 minutes.".into());
     shots.push(("05-long-name-error", u, dark, 1.0));
     let mut u = sample();
-    u.view = View::Confirm { nickname: "Daily".into(), games: "VALORANT".into(), count: 1 };
+    u.view = View::Confirm { nickname: "Daily".into(), games: "Valorant".into(), count: 1 };
     shots.push(("06-confirm", u, dark, 1.0));
     let mut u = sample();
     u.view = View::Form(Form::default());
@@ -303,13 +303,15 @@ pub fn run(dir: &str) {
     u.keyboard = true;
     u.focus = Some(Act::Accent(2));
     shots.push(("40-focus-swatch", u, dark, 1.0));
-    // The README's pair (docs/flyout.png, docs/settings.png), at 2x so they stay sharp. A fifth
-    // account brings the main panel close to Settings' height and its footer is drawn the last few
-    // pixels lower, so the README shows both panels at exactly one size.
+    // The README's pictures (docs/flyout.png, docs/settings.png, docs/add.png), at 2x so they stay
+    // sharp. A fifth account brings the main panel close to Settings' height; the main panel's and
+    // the form's footers are drawn lower, so the README shows all three panels at exactly one size.
     let mut u = sample();
     u.accounts.push(ranked("Duo queue", "sample-duo", 18, 64));
     let mut settings = sample();
     settings.view = View::Settings;
+    let mut add = sample();
+    add.view = View::Form(Form::default());
     let pair = u.render(&g, None, &dark, 0).max(settings.render(&g, None, &dark, 0));
     for (name, mut ui, t, scale) in shots {
         let path = dir.join(format!("{name}.png"));
@@ -318,7 +320,8 @@ pub fn run(dir: &str) {
             Err(e) => log.push_str(&format!("{name}: {e}\n")),
         }
     }
-    for (name, mut ui) in [("32-readme-main-200pct", u), ("33-readme-settings-200pct", settings)] {
+    let readme = [("32-readme-main-200pct", u), ("33-readme-settings-200pct", settings), ("42-readme-add-200pct", add)];
+    for (name, mut ui) in readme {
         let path = dir.join(format!("{name}.png"));
         match render(&g, &mut ui, &dark, 2.0, pair, &path) {
             Ok(()) => log.push_str(&format!("{name}: ok\n")),

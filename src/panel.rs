@@ -34,11 +34,11 @@ const MENU_ITEM_H: f32 = 32.0;
 /// How a footer button looks.
 #[derive(Clone, Copy, PartialEq)]
 enum Btn {
-    /// Raised: the one thing the view is for.
-    Raised,
-    /// Raised, turning red under the pointer: it closes the player's game.
+    /// Full-strength text, a wash under the pointer: the one thing the view is for.
+    Main,
+    /// Full-strength text turning red under the pointer: it closes the player's game.
     Danger,
-    /// Muted text, a wash under the pointer.
+    /// Softer text, a wash under the pointer.
     Quiet,
     /// Like Quiet, but red under the pointer, and red throughout once armed (true).
     Remove(bool),
@@ -831,10 +831,6 @@ impl Cv<'_, '_> {
             p.drop_shadow(r, radius, blur, dy, strength);
         }
     }
-    /// The small shadow under a raised button.
-    fn lift(&self, r: D2D_RECT_F) {
-        self.drop_shadow(r, 8.0, 1.5, 1.0, if self.t.dark { 0.4 } else { 0.07 });
-    }
     /// The wide shadow under something floating over the panel: a menu, a lifted row.
     fn float_shadow(&self, r: D2D_RECT_F, radius: f32, dy: f32) {
         self.drop_shadow(r, radius, 14.0, dy, if self.t.dark { 0.5 } else { 0.12 });
@@ -948,11 +944,11 @@ impl Cv<'_, '_> {
         }
     }
 
-    /// A strip along the foot of a view, a shade darker than the panel, with a hairline above.
+    /// The foot of a view: a hairline above it, inset like the rules between Settings' groups;
+    /// its controls sit on the panel itself.
     fn footer_band(&self, y: f32) -> f32 {
-        self.fill(rect(0.0, y, WIDTH, FOOT_H), 0.0, self.t.footer, 1.0);
         if let Some(p) = self.p {
-            p.line(0.0, y + 0.5, WIDTH, y + 0.5, self.t.line, 1.0);
+            p.line(EDGE, y + 0.5, WIDTH - EDGE, y + 0.5, self.t.line, 1.0);
         }
         FOOT_H
     }
@@ -1094,16 +1090,35 @@ impl Cv<'_, '_> {
         up: bool,
     ) -> D2D_RECT_F {
         let t = *self.t;
-        let tw = self.measure(value, Font::Label, 200.0).0.ceil();
-        let w = 10.0 + tw + 8.0 + 12.0 + 8.0;
-        let r = rect(right - w, top, w, h);
         let k = self.hover_t(act).max(if open { 1.0 } else { 0.0 });
-        self.fill(r, 8.0, t.field, 1.0);
-        self.outline(r, 8.0, t.field_line.mix(t.box_off, 0.45 * k), 1.0);
-        self.line(value, Font::Label, rect(r.left + 10.0, top, tw + 4.0, h), t.text, Align::Left);
-        let chevron: &[(f32, f32)] =
-            if up { &[(4.5, 9.5), (8.0, 6.0), (11.5, 9.5)] } else { &[(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)] };
-        self.icon(r.right - 8.0 - 6.0, top + h / 2.0, 12.0, chevron, t.muted.mix(t.text, k), 1.6);
+        let r = if up {
+            // In the footer (it opens upward): quiet text with a small chevron, a highlight only
+            // under the pointer or while its menu is open.
+            let tw = self.measure(value, Font::Body, 200.0).0.ceil();
+            let w = 8.0 + tw + 4.0 + 10.0 + 6.0;
+            let r = rect(right - w, top, w, h);
+            self.fill(r, 8.0, t.hover, k);
+            self.line(value, Font::Body, rect(r.left + 8.0, top, tw + 4.0, h), soft(&t).mix(t.text, k), Align::Left);
+            self.icon(
+                r.right - 6.0 - 5.0,
+                top + h / 2.0,
+                10.0,
+                &[(4.5, 9.5), (8.0, 6.0), (11.5, 9.5)],
+                t.faint.mix(t.muted, k),
+                1.8,
+            );
+            r
+        } else {
+            let tw = self.measure(value, Font::Label, 200.0).0.ceil();
+            let w = 10.0 + tw + 8.0 + 12.0 + 8.0;
+            let r = rect(right - w, top, w, h);
+            self.fill(r, 8.0, t.field, 1.0);
+            self.outline(r, 8.0, t.field_line.mix(t.box_off, 0.45 * k), 1.0);
+            self.line(value, Font::Label, rect(r.left + 10.0, top, tw + 4.0, h), t.text, Align::Left);
+            let chevron = [(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)];
+            self.icon(r.right - 8.0 - 6.0, top + h / 2.0, 12.0, &chevron, t.muted.mix(t.text, k), 1.6);
+            r
+        };
         self.control(r, 8.0, act, || name.into(), ControlKind::Menu(open), true, Some(value));
         r
     }
@@ -1139,11 +1154,12 @@ impl Cv<'_, '_> {
         let h = self.footer_band(y);
         let top = y + FOOT_BTN_Y;
         let lw = self.measure("Deceive", Font::Body, 200.0).0.ceil();
-        let deceive = rect(8.0, top, 6.0 + 16.0 + 10.0 + lw + 8.0, FOOT_BTN_H);
+        let deceive = rect(LIST_X, top, 8.0 + 16.0 + 10.0 + lw + 8.0, FOOT_BTN_H);
         let k = self.hover_t(Act::Deceive);
         self.fill(deceive, 8.0, t.hover, k);
         self.check_box(LEAD_X, top + FOOT_BTN_H / 2.0, K_DECEIVE, ui.deceive, k);
-        self.line("Deceive", Font::Body, rect(TEXT_X, top, lw + 4.0, FOOT_BTN_H), t.text, Align::Left);
+        let ink = if ui.deceive { t.text } else { soft(&t).mix(t.text, k) };
+        self.line("Deceive", Font::Body, rect(TEXT_X, top, lw + 4.0, FOOT_BTN_H), ink, Align::Left);
         self.control(deceive, 8.0, Act::Deceive, || "Deceive".into(), ControlKind::Toggle(ui.deceive), true, None);
 
         let settings = rect(WIDTH - 6.0 - FOOT_BTN_H, top, FOOT_BTN_H, FOOT_BTN_H);
@@ -1181,23 +1197,18 @@ impl Cv<'_, '_> {
     }
 
     /// Width of a footer button with this label (and an icon before it, if any).
-    fn button_width(&self, label: &str, kind: Btn, icon: bool) -> f32 {
+    fn button_width(&self, label: &str, icon: bool) -> f32 {
         let tw = self.measure(label, Font::Label, 300.0).0.ceil();
-        let pad = match kind {
-            _ if icon => 11.0 + 13.0 + 6.0 + 13.0,
-            Btn::Raised => 32.0,
-            Btn::Danger => 28.0,
-            Btn::Quiet | Btn::Remove(_) | Btn::Off => 24.0,
-        };
+        let pad = if icon { 8.0 + 13.0 + 6.0 + 8.0 } else { 16.0 };
         tw + pad
     }
 
     /// Buttons at the right of a footer strip whose top is `band`, in order from left to right
     /// (the order Tab takes too).
     fn buttons(&mut self, band: f32, items: &[(&str, Act, Btn)]) {
-        let gap = 4.0;
-        let widths: Vec<f32> = items.iter().map(|i| self.button_width(i.0, i.2, false)).collect();
-        let mut x = WIDTH - 8.0 - widths.iter().sum::<f32>() - gap * (items.len() as f32 - 1.0);
+        let gap = 8.0;
+        let widths: Vec<f32> = items.iter().map(|i| self.button_width(i.0, false)).collect();
+        let mut x = WIDTH - LIST_X - widths.iter().sum::<f32>() - gap * (items.len() as f32 - 1.0);
         for (label, act, kind) in items {
             x = self.button(x, band, label, label.to_string(), *act, *kind, None) + gap;
         }
@@ -1217,26 +1228,21 @@ impl Cv<'_, '_> {
         icon: Option<fn(&Self, f32, f32, Rgb)>,
     ) -> f32 {
         let t = *self.t;
-        let w = self.button_width(label, kind, icon.is_some());
+        let w = self.button_width(label, icon.is_some());
         let r = rect(left, band + FOOT_BTN_Y, w, FOOT_BTN_H);
         let k = if kind == Btn::Off { 0.0 } else { self.hover_t(act) };
-        let raised = |c: &Self, bg: Rgb, edge: Rgb| {
-            c.lift(r);
-            c.fill(r, 8.0, bg, 1.0);
-            c.outline(r, 8.0, edge, 1.0);
-        };
         let ink = match kind {
-            Btn::Raised => {
-                raised(self, t.raised.mix(t.raised_hover, k), t.raised_line);
+            Btn::Main => {
+                self.fill(r, 8.0, t.hover, k);
                 t.text
             }
             Btn::Danger => {
-                raised(self, t.raised.mix(t.danger, k), t.raised_line.mix(t.danger, k));
-                t.text.mix(Rgb(0xFFFFFF), k)
+                self.fill(r, 8.0, t.bad, (if t.dark { 0.12 } else { 0.08 }) * k);
+                t.text.mix(t.bad, k)
             }
             Btn::Quiet => {
                 self.fill(r, 8.0, t.hover, k);
-                t.muted.mix(t.text, k)
+                soft(&t).mix(t.text, k)
             }
             Btn::Remove(armed) => {
                 let red = if armed { 1.0 } else { k };
@@ -1246,8 +1252,8 @@ impl Cv<'_, '_> {
             Btn::Off => t.faint,
         };
         if let Some(draw) = icon {
-            draw(self, r.left + 11.0 + 6.5, r.top + FOOT_BTN_H / 2.0, ink);
-            let x = r.left + 11.0 + 13.0 + 6.0;
+            draw(self, r.left + 8.0 + 6.5, r.top + FOOT_BTN_H / 2.0, t.muted.mix(ink, k));
+            let x = r.left + 8.0 + 13.0 + 6.0;
             self.line(label, Font::Label, rect(x, r.top, r.right - x, FOOT_BTN_H), ink, Align::Left);
         } else {
             self.line(label, Font::Label, r, ink, Align::Center);
@@ -1294,15 +1300,10 @@ impl Cv<'_, '_> {
             };
             self.control(area, 8.0, Act::CheckUpdates, || spoken, ControlKind::Button, true, None);
         }
-        let w = self.button_width("Quit", Btn::Raised, true);
-        let kind = if busy { Btn::Off } else { Btn::Raised };
-        if busy {
-            // Quit waits for the switch: still raised, its label faint.
-            let r = rect(WIDTH - 8.0 - w, top, w, FOOT_BTN_H);
-            self.fill(r, 8.0, t.raised, 1.0);
-            self.outline(r, 8.0, t.raised_line, 1.0);
-        }
-        self.button(WIDTH - 8.0 - w, y, "Quit", "Quit AccountSwitcher".into(), Act::Quit, kind, Some(Self::power));
+        // Quit waits for the switch, faint.
+        let w = self.button_width("Quit", true);
+        let kind = if busy { Btn::Off } else { Btn::Quiet };
+        self.button(WIDTH - LIST_X - w, y, "Quit", "Quit AccountSwitcher".into(), Act::Quit, kind, Some(Self::power));
         h
     }
 
@@ -1404,6 +1405,11 @@ const LAUNCH_MENU_W: f32 = 180.0;
 const THEME_MENU_W: f32 = 140.0;
 
 /// What opens after sign-in, as the picker shows it.
+/// The footer's resting text: between muted and full strength.
+fn soft(t: &Theme) -> Rgb {
+    t.muted.mix(t.text, 0.55)
+}
+
 fn launch_name(ui: &Ui) -> &'static str {
     LAUNCH_TARGETS.iter().find(|g| ui.launch.as_deref() == Some(g.2)).map_or(RIOT_CLIENT, |g| g.1)
 }
@@ -1587,8 +1593,8 @@ fn form_view(c: &mut Cv, ui: &Ui, f: &Form) -> f32 {
         } else {
             ("Remove".to_string(), format!("Remove \u{201C}{name}\u{201D}"))
         };
-        c.button(8.0, y, &label, spoken, Act::Remove, Btn::Remove(f.remove_armed), Some(Cv::bin));
+        c.button(LIST_X, y, &label, spoken, Act::Remove, Btn::Remove(f.remove_armed), Some(Cv::bin));
     }
-    c.buttons(y, &[("Cancel", Act::Cancel, Btn::Quiet), ("Save", Act::Save, Btn::Raised)]);
+    c.buttons(y, &[("Cancel", Act::Cancel, Btn::Quiet), ("Save", Act::Save, Btn::Main)]);
     y + FOOT_H
 }

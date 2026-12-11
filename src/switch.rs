@@ -50,7 +50,7 @@ pub fn running_games() -> Vec<Running> {
     out
 }
 
-/// "VALORANT", "VALORANT and League of Legends", "A, B and C".
+/// "Valorant", "Valorant and League of Legends", "A, B and C".
 pub fn names(games: &[Running]) -> String {
     let n: Vec<&str> = games.iter().map(|g| g.name.as_str()).collect();
     match n.as_slice() {

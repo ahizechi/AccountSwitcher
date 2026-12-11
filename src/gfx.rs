@@ -78,8 +78,6 @@ pub struct Theme {
     pub edge: Rgb,
     /// Rules between groups, and the hairline above the footer.
     pub line: Rgb,
-    /// The strip along the panel's foot.
-    pub footer: Rgb,
     /// A row or quiet button under the pointer.
     pub hover: Rgb,
     /// Menus and a lifted (dragged) row.
@@ -89,10 +87,6 @@ pub struct Theme {
     /// Text boxes and drop-down buttons, with their outline.
     pub field: Rgb,
     pub field_line: Rgb,
-    /// The raised button: the one main action of a view.
-    pub raised: Rgb,
-    pub raised_hover: Rgb,
-    pub raised_line: Rgb,
     pub text: Rgb,
     pub muted: Rgb,
     pub faint: Rgb,
@@ -104,8 +98,6 @@ pub struct Theme {
     pub bad: Rgb,
     /// An error's text, softer than `bad` on its tinted card.
     pub bad_text: Rgb,
-    /// "Close and sign in" under the pointer.
-    pub danger: Rgb,
     /// The dot beside the account last signed in to, and a ticked box.
     pub live: Rgb,
 }
@@ -135,15 +127,11 @@ impl Theme {
                 bg: Rgb(0x111113),
                 edge: Rgb(0x2A2A2E),
                 line: Rgb(0x222225),
-                footer: Rgb(0x0D0D0F),
                 hover: Rgb(0x1B1B1E),
                 menu: Rgb(0x18181B),
                 menu_hover: Rgb(0x242428),
                 field: Rgb(0x18181B),
                 field_line: Rgb(0x2A2A2E),
-                raised: Rgb(0x2A2A2F),
-                raised_hover: Rgb(0x323238),
-                raised_line: Rgb(0x38383E),
                 text: Rgb(0xFAFAFA),
                 muted: Rgb(0xA1A1AA),
                 // Quiet but still 4.5:1 on the background, for small labels.
@@ -152,7 +140,6 @@ impl Theme {
                 accent,
                 bad: Rgb(0xFF8A80),
                 bad_text: Rgb(0xF4B4AE),
-                danger: Rgb(0xE5484D),
                 live: Rgb(0x4ADE80),
             }
         } else {
@@ -162,15 +149,11 @@ impl Theme {
                 bg: Rgb(0xFAFAFA),
                 edge: Rgb(0xE2E2E6),
                 line: Rgb(0xEBEBEE),
-                footer: Rgb(0xF4F4F5),
                 hover: Rgb(0xF0F0F2),
                 menu: Rgb(0xFFFFFF),
                 menu_hover: Rgb(0xF1F1F3),
                 field: Rgb(0xFFFFFF),
                 field_line: Rgb(0xE0E0E4),
-                raised: Rgb(0xFFFFFF),
-                raised_hover: Rgb(0xF6F6F7),
-                raised_line: Rgb(0xDCDCE0),
                 text: Rgb(0x18181B),
                 muted: Rgb(0x52525B),
                 faint: Rgb(0x6B6B74),
@@ -178,7 +161,6 @@ impl Theme {
                 accent,
                 bad: Rgb(0xC42B1C),
                 bad_text: Rgb(0x9F2316),
-                danger: Rgb(0xC42B1C),
                 live: Rgb(0x16A34A),
             }
         }

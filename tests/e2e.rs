@@ -571,16 +571,16 @@ fn lists_saved_accounts_and_the_launch_choices() {
 
     // What opens after sign-in is one button showing the choice; its menu lists them all.
     assert_eq!(h.control("Launch after sign-in").expect("launch button").2, "League of Legends");
-    assert!(!h.has("Launch after sign-in: VALORANT"), "the menu is closed until opened");
+    assert!(!h.has("Launch after sign-in: Valorant"), "the menu is closed until opened");
     h.press("Launch after sign-in");
-    assert!(wait(5, || h.has("Launch after sign-in: VALORANT")));
+    assert!(wait(5, || h.has("Launch after sign-in: Valorant")));
     let launch: Vec<(String, bool)> = h
         .controls()
         .into_iter()
         .filter(|c| c.1.starts_with("Launch after sign-in: "))
         .map(|c| (c.1, c.3 & STATE_SELECTED != 0))
         .collect();
-    let want = ["Riot Client", "VALORANT", "League of Legends", "Teamfight Tactics"];
+    let want = ["Riot Client", "Valorant", "League of Legends", "Teamfight Tactics"];
     assert_eq!(launch.len(), want.len());
     for ((name, on), w) in launch.iter().zip(want) {
         assert_eq!(name, &format!("Launch after sign-in: {w}"));
@@ -605,11 +605,11 @@ fn lists_saved_accounts_and_the_launch_choices() {
     // Choosing a game is saved, and closes the menu.
     h.press("Back from Add account");
     assert!(wait(5, || h.view().as_deref() == Some("AccountSwitcher")));
-    assert!(!h.has("Launch after sign-in: VALORANT"), "a new view starts with the menu closed");
-    h.choose_launch("VALORANT");
+    assert!(!h.has("Launch after sign-in: Valorant"), "a new view starts with the menu closed");
+    h.choose_launch("Valorant");
     assert!(wait(5, || h.setting("LaunchAfterSignIn").as_deref() == Some("valorant.live")));
-    assert!(wait(5, || !h.has("Launch after sign-in: VALORANT")), "the menu stayed open");
-    assert_eq!(h.control("Launch after sign-in").unwrap().2, "VALORANT");
+    assert!(wait(5, || !h.has("Launch after sign-in: Valorant")), "the menu stayed open");
+    assert_eq!(h.control("Launch after sign-in").unwrap().2, "Valorant");
 }
 
 #[test]
@@ -767,7 +767,7 @@ fn asks_before_closing_a_game_when_set_to() {
     h.launch(&["--open"]);
     h.press("Sign in to Daily");
     assert!(wait(5, || h.view().as_deref() == Some("Close the game and switch")));
-    assert_eq!(h.status(), "Close VALORANT?");
+    assert_eq!(h.status(), "Close Valorant?");
     assert!(!game.wait(Duration::ZERO), "nothing closes before the answer");
     h.press("Cancel");
     assert!(wait(5, || h.view().as_deref() == Some("AccountSwitcher")));
@@ -1519,12 +1519,12 @@ fn a_menu_keeps_the_keys_until_escape_or_a_click_outside() {
     assert!(wait(5, || focused() == id("Launch after sign-in")));
     // A click outside it only closes it: what is under the pointer isn't pressed.
     h.press("Launch after sign-in");
-    assert!(wait(5, || h.has("Launch after sign-in: VALORANT")));
+    assert!(wait(5, || h.has("Launch after sign-in: Valorant")));
     let (x, y) = h.centre("Add account");
     let outside = (x / 8, y);
     h.mouse(WM_LBUTTONDOWN, outside, 1);
     h.mouse(WM_LBUTTONUP, outside, 0);
-    assert!(wait(5, || !h.has("Launch after sign-in: VALORANT")), "the menu stayed open");
+    assert!(wait(5, || !h.has("Launch after sign-in: Valorant")), "the menu stayed open");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(h.view().as_deref(), Some("AccountSwitcher"), "the click went through the menu");
     assert_eq!(h.setting("LaunchAfterSignIn"), None, "closing the menu chose something");

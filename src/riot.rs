@@ -24,8 +24,8 @@ pub const CLIENT_EXES: &[&str] =
 pub const CLIENT_UI_EXES: &[&str] = &["Riot Client.exe", "RiotClientUx.exe"];
 /// Game executables recognised even when Riot's records don't list the game's folder.
 pub const KNOWN_GAME_EXES: &[(&str, &str)] = &[
-    ("VALORANT-Win64-Shipping.exe", "VALORANT"),
-    ("VALORANT.exe", "VALORANT"),
+    ("VALORANT-Win64-Shipping.exe", "Valorant"),
+    ("VALORANT.exe", "Valorant"),
     ("LeagueClient.exe", "League of Legends"),
     ("LeagueClientUx.exe", "League of Legends"),
     ("LeagueClientUxRender.exe", "League of Legends"),
@@ -44,7 +44,7 @@ pub struct Game {
 /// from its desktop shortcut (5 Dec 2026); League's and TFT's follow Riot's naming but haven't been
 /// checked against a shortcut.
 pub const LAUNCH_TARGETS: &[(&str, &str, &str)] = &[
-    ("VAL", "VALORANT", "valorant.live"),
+    ("VAL", "Valorant", "valorant.live"),
     ("LOL", "League of Legends", "league_of_legends.live"),
     ("TFT", "Teamfight Tactics", "teamfighttactics.live"),
 ];
@@ -137,6 +137,8 @@ fn parse_product_settings(yaml: &str, id: &str) -> Option<Game> {
         .map(|s| s.trim_end_matches(".lnk").to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| folder_name(&dir))?;
+    // Written as the panel writes it, not in Riot's capitals.
+    let name = name.replacen("VALORANT", "Valorant", 1);
     let name =
         if id.to_ascii_lowercase().ends_with(".pbe") && !name.contains("PBE") { format!("{name} PBE") } else { name };
     Some(Game { name, dir })
