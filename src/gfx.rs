@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
+use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HCURSOR, HICON, ICONINFO};
 use windows_numerics::Vector2;
 
 static GEIST: &[u8] = include_bytes!("../assets/Geist-Variable.woff2");
@@ -454,7 +454,34 @@ impl Gfx {
 
     /// The cycle glyph as a 32-bit tray icon, `size` pixels square, in `color`.
     pub fn glyph_icon(&self, size: i32, color: Rgb) -> Option<HICON> {
-        self.icon_from(size, color, |rt, brush| self.draw_glyph(rt, brush, 0.0, 0.0, size as f32))
+        self.icon_from(size, color, None, |rt, brush| self.draw_glyph(rt, brush, 0.0, 0.0, size as f32))
+    }
+
+    /// A closed hand, white with a black outline like Windows' own pointers, as a `size` pixel
+    /// cursor held at the middle of the hand: shown while an account is dragged.
+    pub fn grab_cursor(&self, size: i32) -> Option<HCURSOR> {
+        let hotspot = (size as u32 / 2, size as u32 / 2);
+        let icon =
+            self.icon_from(size, Rgb(0x000000), Some(hotspot), |rt, _| self.draw_grab(rt, 0.0, 0.0, size as f32))?;
+        Some(HCURSOR(icon.0))
+    }
+
+    /// Draws the closed hand of `grab_cursor`, centred in a `size` square at (`x`, `y`).
+    pub fn draw_grab(&self, rt: &ID2D1RenderTarget, x: f32, y: f32, size: f32) {
+        let k = size * 0.7 / 15.5;
+        let (x, y) = (x + size / 2.0 - 11.5 * k, y + size / 2.0 - 13.25 * k);
+        let Some((hand, creases)) = closed_hand(&self.d2d, x, y, k) else { return };
+        unsafe {
+            let (Ok(white), Ok(ink)) = (
+                rt.CreateSolidColorBrush(&Rgb(0xFFFFFF).f(1.0), None),
+                rt.CreateSolidColorBrush(&Rgb(0x000000).f(1.0), None),
+            ) else {
+                return;
+            };
+            rt.FillGeometry(&hand, &white, None);
+            rt.DrawGeometry(&hand, &ink, 1.25 * k, &self.round);
+            rt.DrawGeometry(&creases, &ink, 1.25 * k, &self.round);
+        }
     }
 
     /// Draws the cycle glyph (two arcs with arrowheads chasing each other round a dot) in a `size` square at (`x`, `y`).
@@ -468,8 +495,15 @@ impl Gfx {
         }
     }
 
-    /// Runs `draw` on a transparent `size` x `size` software target and returns it as an icon.
-    fn icon_from(&self, size: i32, color: Rgb, draw: impl FnOnce(&ID2D1RenderTarget, &ID2D1Brush)) -> Option<HICON> {
+    /// Runs `draw` on a transparent `size` x `size` software target and returns it as an icon, or
+    /// as a cursor when it has a `hotspot`.
+    fn icon_from(
+        &self,
+        size: i32,
+        color: Rgb,
+        hotspot: Option<(u32, u32)>,
+        draw: impl FnOnce(&ID2D1RenderTarget, &ID2D1Brush),
+    ) -> Option<HICON> {
         unsafe {
             let dc = CreateCompatibleDC(None);
             let bmi = BITMAPINFO {
@@ -518,7 +552,14 @@ impl Gfx {
                 return None;
             }
             let mask = CreateBitmap(size, size, 1, 1, None);
-            let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: bmp };
+            let (hot_x, hot_y) = hotspot.unwrap_or_default();
+            let info = ICONINFO {
+                fIcon: hotspot.is_none().into(),
+                xHotspot: hot_x,
+                yHotspot: hot_y,
+                hbmMask: mask,
+                hbmColor: bmp,
+            };
             let icon = CreateIconIndirect(&info).ok();
             let _ = DeleteObject(bmp.into());
             let _ = DeleteObject(mask.into());
@@ -568,6 +609,49 @@ const CYCLE_HEAD_HALF: f32 = 3.9;
 const CYCLE_HEAD_BACK: f32 = 0.2;
 
 /// The glyph's two arcs (to stroke) and its arrowheads and centre dot (to fill).
+/// A closed hand seen from the back, on a 24-unit grid scaled by `k` from (`x`, `y`): its outline
+/// (four knuckles, the palm, the thumb on the left) and the creases between the fingers.
+fn closed_hand(d2d: &ID2D1Factory, x: f32, y: f32, k: f32) -> Option<(ID2D1PathGeometry, ID2D1PathGeometry)> {
+    let p = |px: f32, py: f32| Vector2 { X: x + px * k, Y: y + py * k };
+    let arc = |to: Vector2, r: f32| D2D1_ARC_SEGMENT {
+        point: to,
+        size: D2D_SIZE_F { width: r * k, height: r * k },
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    };
+    // Each finger: its left edge and the height of its knuckle's centre.
+    const FINGERS: [(f32, f32); 4] = [(6.5, 8.5), (9.5, 7.0), (12.5, 7.5), (15.5, 9.0)];
+    unsafe {
+        let hand = d2d.CreatePathGeometry().ok()?;
+        let sink = hand.Open().ok()?;
+        sink.BeginFigure(p(6.5, 8.5), D2D1_FIGURE_BEGIN_FILLED);
+        for (left, knuckle) in FINGERS {
+            sink.AddLine(p(left, knuckle));
+            sink.AddArc(&arc(p(left + 3.0, knuckle), 1.5));
+        }
+        sink.AddLine(p(18.5, 15.0));
+        sink.AddArc(&arc(p(12.5, 21.0), 6.0));
+        sink.AddLine(p(9.5, 21.0));
+        sink.AddArc(&arc(p(4.5, 16.0), 5.0));
+        sink.AddLine(p(4.5, 12.5));
+        sink.AddArc(&arc(p(6.5, 10.5), 2.0));
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close().ok()?;
+
+        let creases = d2d.CreatePathGeometry().ok()?;
+        let sink = creases.Open().ok()?;
+        for w in FINGERS.windows(2) {
+            let (left, knuckle) = w[1];
+            sink.BeginFigure(p(left, knuckle.max(w[0].1)), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(p(left, 10.0));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        }
+        sink.Close().ok()?;
+        Some((hand, creases))
+    }
+}
+
 fn cycle_glyph(d2d: &ID2D1Factory, x: f32, y: f32, k: f32) -> Option<(ID2D1PathGeometry, ID2D1PathGeometry)> {
     let p = |px: f32, py: f32| Vector2 { X: x + px * k, Y: y + py * k };
     let on = |deg: f32, r: f32| {

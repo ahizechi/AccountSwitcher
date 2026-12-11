@@ -199,18 +199,22 @@ pub fn set_last(nickname: &str) {
 }
 
 /// Keeps what a rank read found. The signed-in player's id goes to `bind` (the account just
-/// switched to, if the read still belongs to that switch), unless another account already has
-/// that id, `bind` has another, or the client names a different login. Every rank read is kept
-/// with the account whose id it is.
+/// switched to, if the read still belongs to that switch) unless the client names a different
+/// login, taking it from any account that had it. When the client names no login, someone else
+/// signing in by hand during the switch is taken for `bind`; the next switch to either account
+/// puts that right. Every rank read is kept with the account whose id it is.
 pub fn keep_ranks(store: &Store, reading: &rank::Reading, bind: Option<&str>) {
     let saved: Vec<String> = store.list().into_iter().map(|a| a.nickname).collect();
     let owner = |puuid: &str| saved.iter().find(|n| rank::load(n).is_some_and(|r| r.puuid == puuid)).cloned();
     let me = &reading.signed_in;
     let bind = bind.filter(|_| reading.matches_username).and_then(|b| saved.iter().find(|n| same(n, b)));
-    if let Some(nickname) = bind {
-        if owner(&me.puuid).is_none() && rank::load(nickname).is_none() {
-            rank::save(nickname, &rank::Record { puuid: me.puuid.clone(), shard: me.shard.clone(), rank: None });
+    if let Some(nickname) = bind.filter(|n| rank::load(n).is_none_or(|r| r.puuid != me.puuid)) {
+        let previous = owner(&me.puuid);
+        let rank = previous.as_deref().and_then(rank::load).and_then(|r| r.rank);
+        if let Some(previous) = previous {
+            rank::forget(&previous);
         }
+        rank::save(nickname, &rank::Record { puuid: me.puuid.clone(), shard: me.shard.clone(), rank });
     }
     for found in std::iter::once(me).chain(&reading.others) {
         let Some(nickname) = owner(&found.puuid) else { continue };

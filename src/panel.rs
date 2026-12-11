@@ -8,7 +8,7 @@ use accountswitcher::riot::LAUNCH_TARGETS;
 
 use crate::gfx::{rect, Align, Font, Gfx, Paint, Rgb, Theme};
 
-pub const WIDTH: f32 = 280.0;
+pub const WIDTH: f32 = 300.0;
 /// Height of a text box in the add/edit form.
 pub const FIELD_H: f32 = 36.0;
 /// The list's rows run nearly edge to edge.
@@ -1003,7 +1003,8 @@ impl Cv<'_, '_> {
             let c2 = if signing_in { t.accent_text } else { t.faint };
             self.line(&line2, Font::Small, rect(TEXT_X, top + 19.0, room, 16.0), c2, Align::Left);
         }
-        // The rank's icon, alone at the row's end; unranked stays in the background.
+        // The rank's icon, alone at the row's end, on the column of the drag handle that replaces it
+        // (and of the footer's Settings button); unranked stays in the background.
         if let (Some(r), Some(p)) = (a.rank.filter(|r| Gfx::has_rank_icon(r.tier)), self.p) {
             let ink = if busy && !signing_in {
                 0.35
@@ -1012,7 +1013,7 @@ impl Cv<'_, '_> {
             } else {
                 1.0
             };
-            let x = LIST_X + LIST_W - 6.0 - 13.0 - RANK_ICON;
+            let x = center(grip).0 - RANK_ICON / 2.0;
             if tools < 1.0 {
                 p.rank_icon(r.tier, x, mid - RANK_ICON / 2.0, RANK_ICON, ink * (1.0 - tools));
             }

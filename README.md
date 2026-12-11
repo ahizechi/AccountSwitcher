@@ -9,8 +9,8 @@ Client and signs you in, so you don't have to type a username and password again
 League of Legends or Teamfight Tactics for you once you're in.
 
 <p>
-  <img src="docs/flyout.png" width="280" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked by a green dot, each with its username, RR and VALORANT rank icon; Add account; and along the foot Deceive (a tick box), what opens after sign-in (VALORANT) and Settings">
-  <img src="docs/settings.png" width="280" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
+  <img src="docs/flyout.png" height="362" alt="The AccountSwitcher panel: five saved accounts with the last used one marked by a green dot, each with its username, RR and VALORANT rank icon; Add account; and along the foot Deceive (a tick box), what opens after sign-in (VALORANT) and Settings">
+  <img src="docs/settings.png" height="362" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
 </p>
 
 ## Download
@@ -34,6 +34,8 @@ the clock.
   it kept signed in ("Stay signed in"). The green dot shows the account you used last.
 - **Ranks:** each account shows its VALORANT rank icon and RR once you've signed in to it through
   AccountSwitcher. Ranks are read while you're signed in to the Riot Client and refresh when you open AccountSwitcher.
+  If you sign in to a different account by hand while AccountSwitcher is signing you in, a rank can land on the wrong
+  row; switching to either account again puts it right.
 - **Open a game straight away:** at the bottom, click the game button (it shows **Riot Client** at first) and pick
   **VALORANT**, **League of Legends** or **Teamfight Tactics** before you click an account. Pick **Riot Client** to
   stop at the Riot Client.

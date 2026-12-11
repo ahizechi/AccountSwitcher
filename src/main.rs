@@ -41,7 +41,9 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTME
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
-use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
@@ -238,6 +240,8 @@ pub struct App {
     pick_asked: bool,
     /// It was asked for from Settings, which opens again after it (else the account list).
     pick_from_settings: bool,
+    /// The closed hand shown while an account is dragged, and the DPI it was drawn for.
+    grab_cursor: Option<(u32, HCURSOR)>,
     // The window's own motion (flyout.rs).
     /// Where the window is heading: the content's full size beside the tray icon.
     target: RECT,
@@ -471,6 +475,23 @@ fn on_ranks(app: &mut App, done: Ranked) {
         flyout::load(app);
         flyout::refresh(app);
     }
+}
+
+/// Shows the closed hand of a dragged account, drawn for `hwnd`'s DPI the first time it's needed
+/// there (the resize pointer if it can't be drawn).
+fn show_grab_cursor(a: &mut App, hwnd: HWND) {
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    if a.grab_cursor.is_none_or(|(at, _)| at != dpi) {
+        if let Some((_, old)) = a.grab_cursor.take() {
+            unsafe {
+                let _ = DestroyCursor(old);
+            }
+        }
+        let size = unsafe { GetSystemMetricsForDpi(SM_CXCURSOR, dpi) };
+        a.grab_cursor = a.gfx.grab_cursor(size).map(|c| (dpi, c));
+    }
+    let cursor = a.grab_cursor.map(|(_, c)| c).or_else(|| unsafe { LoadCursorW(None, IDC_SIZENS).ok() });
+    unsafe { SetCursor(cursor) };
 }
 
 /// Goes back to the account list from Settings or the confirm view.
@@ -802,6 +823,8 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             let top = panel::ROWS_TOP + i as f32 * a.ui.row_pitch();
                             a.ui.drag = Some(panel::Drag { from: i, y: at, grab: a.ui.press_y - top });
                             a.ui.hover = None;
+                            // The window has the mouse, so Windows won't ask for the cursor again.
+                            show_grab_cursor(a, hwnd);
                             flyout::invalidate(hwnd);
                             return;
                         }
@@ -828,8 +851,10 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
                 let (hover, dragging) = with(|a| (a.ui.hover, a.ui.drag.is_some())).unwrap_or((None, false));
+                if dragging && with(|a| show_grab_cursor(a, hwnd)).is_some() {
+                    return LRESULT(1);
+                }
                 let cursor = match hover {
-                    _ if dragging => IDC_SIZENS,
                     Some(Act::Grip(_)) => IDC_SIZENS,
                     Some(Act::Field(_)) => IDC_IBEAM,
                     Some(_) => IDC_HAND,
@@ -879,6 +904,10 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         if let Some((to, top)) = landing {
                             move_account(a, d.from, to, Some(top));
                         }
+                        // The hand opens: the pointer becomes what it points at again.
+                        a.ui.hover = a.ui.hit(x, y);
+                        let _ =
+                            PostMessageW(Some(hwnd), WM_SETCURSOR, WPARAM(hwnd.0 as usize), LPARAM(HTCLIENT as isize));
                         return;
                     }
                     let hit = a.ui.hit(x, y);
@@ -1267,6 +1296,7 @@ fn main() {
             picking: false,
             pick_asked: false,
             pick_from_settings: false,
+            grab_cursor: None,
             target: RECT::default(),
             target_scale: 1.0,
             grow_up: true,

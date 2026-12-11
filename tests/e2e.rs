@@ -637,7 +637,7 @@ fn adds_edits_renames_and_removes_an_account() {
     assert!(wait(5, || h.status().contains("nickname")), "status: {:?}", h.status());
     h.type_into(0, "smurf");
     h.type_into(1, "sample-daily");
-    h.type_into(2, "Pässwörd ✓ &<>\"' x");
+    h.type_into(2, "PÃ¤sswÃ¶rd âœ“ &<>\"' x");
     h.press("Save");
     assert!(wait(5, || h.status().contains("already")), "status: {:?}", h.status());
     h.type_into(0, "Daily");
@@ -646,7 +646,7 @@ fn adds_edits_renames_and_removes_an_account() {
     let store = h.store();
     assert_eq!(store.username("Daily").as_deref(), Some("sample-daily"));
     let saved = store.password("Daily").unwrap();
-    assert_eq!(String::from_utf16(saved.as_wide()).unwrap(), "Pässwörd ✓ &<>\"' x");
+    assert_eq!(String::from_utf16(saved.as_wide()).unwrap(), "PÃ¤sswÃ¶rd âœ“ &<>\"' x");
     drop(saved);
 
     // Editing: the box is for a new password; left empty, the saved one stays. A rename that only
@@ -661,7 +661,7 @@ fn adds_edits_renames_and_removes_an_account() {
     let names: Vec<String> = store.list().into_iter().map(|a| a.nickname).collect();
     assert_eq!(names, ["DAILY", "Smurf"]);
     let kept = store.password("DAILY").unwrap();
-    assert_eq!(String::from_utf16(kept.as_wide()).unwrap(), "Pässwörd ✓ &<>\"' x");
+    assert_eq!(String::from_utf16(kept.as_wide()).unwrap(), "PÃ¤sswÃ¶rd âœ“ &<>\"' x");
     drop(kept);
 
     // Removing asks for a second press.
@@ -958,7 +958,7 @@ impl Harness {
     /// A stand-in Deceive where a download might sit: a folder with a space and an accent. Tests
     /// run side by side, and Deceive copies are told apart by name, so each test's has its own.
     fn deceive(&self) -> PathBuf {
-        self.deceive_in(r"Downloads\Déceive 1.18")
+        self.deceive_in(r"Downloads\DÃ©ceive 1.18")
     }
 
     fn deceive_in(&self, folder: &str) -> PathBuf {
@@ -1599,6 +1599,8 @@ struct RiotState {
     history_fails: Option<u16>,
     /// The player is still busy signing in (a captcha, 2FA): the client has nobody's tokens yet.
     hold_sign_in: bool,
+    /// The client's account details name no login, so who signed in can't be checked by name.
+    hide_username: bool,
     /// Every request: its path, then whether it carried the right credentials.
     requests: Vec<(String, bool)>,
 }
@@ -1666,6 +1668,7 @@ impl FakeRiotApi {
                         "/riotclient/region-locale" => (200, "{\"locale\":\"en_GB\",\"region\":\"EUW\",\"webLanguage\":\"en\",\"webRegion\":\"eu\"}".to_string()),
                         "/product-session/v1/external-sessions" => (200, "{}".to_string()),
                         "/rso-auth/v1/authorization/userinfo" => match me {
+                            Some(_) if st.hide_username => (200, format!("{{\"userInfo\":{}}}", js("{\"acct\":{}}"))),
                             Some(p) => (200, format!("{{\"userInfo\":{}}}", js(&format!("{{\"username\":\"{}\"}}", p.username)))),
                             None => (404, "{}".to_string()),
                         },
@@ -1839,6 +1842,56 @@ fn a_rank_is_never_kept_for_the_wrong_account() {
     h.reopen();
     assert_eq!(h.row_value("Daily"), "Last used");
     assert_eq!(h.status(), "");
+}
+
+#[test]
+fn a_switch_puts_right_a_player_id_kept_for_the_wrong_account() {
+    let mut h = Harness::new("rankrebind");
+    let riot = FakeRiotApi::start(&mut h);
+    riot.player("sample-daily", DAILY_ID, vec![(ACT_NOW, 13, 45)]);
+    riot.player("sample-alt", SMURF_ID, vec![(ACT_NOW, 20, 10)]);
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.add_account("Smurf", "sample-alt", "made-up-2");
+    // The client names no login, and Smurf signs in by hand while the switch to Daily waits, so
+    // Smurf's id goes to Daily.
+    {
+        let mut st = riot.state.lock().unwrap();
+        st.hide_username = true;
+        st.signed_in_as = Some("sample-alt".into());
+    }
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
+    assert!(
+        wait(30, || h.rank_record("Daily") == Some(format!("{SMURF_ID} eu 20 10"))),
+        "{:?}",
+        h.rank_record("Daily")
+    );
+
+    // The next switch to Smurf takes its id back.
+    riot.state.lock().unwrap().signed_in_as = None;
+    h.reopen();
+    h.press("Sign in to Smurf");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 2), "nothing was submitted");
+    assert!(
+        wait(30, || h.rank_record("Smurf") == Some(format!("{SMURF_ID} eu 20 10"))),
+        "{:?}",
+        h.rank_record("Smurf")
+    );
+    assert_eq!(h.rank_record("Daily"), None);
+
+    // And Daily learns its own id on its next switch.
+    h.reopen();
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 3), "nothing was submitted");
+    assert!(
+        wait(30, || h.rank_record("Daily") == Some(format!("{DAILY_ID} eu 13 45"))),
+        "{:?}",
+        h.rank_record("Daily")
+    );
+    assert_eq!(h.rank_record("Smurf"), Some(format!("{SMURF_ID} eu 20 10")));
+    h.reopen();
+    assert_eq!(h.row_value("Daily"), "Last used, Gold 2, 45 RR");
 }
 
 #[test]

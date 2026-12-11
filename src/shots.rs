@@ -75,6 +75,30 @@ fn render_tray(g: &Gfx, path: &Path) -> windows::core::Result<()> {
     }
 }
 
+/// The drag pointer at the cursor sizes of 100%, 150% and 200% scaling, on the dark and the light
+/// panel, at actual size and then four times as large.
+fn render_grab(g: &Gfx, path: &Path) -> windows::core::Result<()> {
+    let sizes = [32.0, 48.0, 64.0];
+    let w = sizes.iter().map(|s| s + 12.0).sum::<f32>() + 12.0 + 64.0 * 4.0 + 12.0;
+    unsafe {
+        let (bmp, rt) = g.bitmap_target(w as u32, 2 * (64 * 4 + 24), 1.0)?;
+        rt.BeginDraw();
+        let p = Paint::new(&rt, g)?;
+        for (row, bg) in [Rgb(0x111113), Rgb(0xF3F3F3)].iter().enumerate() {
+            let top = row as f32 * (64.0 * 4.0 + 24.0);
+            p.fill(crate::gfx::rect(0.0, top, w, 64.0 * 4.0 + 24.0), 0.0, *bg, 1.0);
+            let mut x = 12.0;
+            for s in sizes {
+                g.draw_grab(&rt, x, top + 12.0, s);
+                x += s + 12.0;
+            }
+            g.draw_grab(&rt, x, top + 12.0, 64.0 * 4.0);
+        }
+        rt.EndDraw(None, None)?;
+        save_png(&bmp, path)
+    }
+}
+
 fn save_png(bmp: &IWICBitmap, path: &Path) -> windows::core::Result<()> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -263,7 +287,10 @@ pub fn run(dir: &str) {
     shots.push(("40-focus-swatch", u, dark, 1.0));
     // The README's pair (docs/flyout.png, docs/settings.png): at 2x, so they stay sharp when the
     // README shows them at the same height.
-    shots.push(("32-readme-main-200pct", sample(), dark, 2.0));
+    // A fifth account makes the pair about the same height, so they show at one size side by side.
+    let mut u = sample();
+    u.accounts.push(ranked("Duo queue", "sample-duo", 18, 64));
+    shots.push(("32-readme-main-200pct", u, dark, 2.0));
     let mut u = sample();
     u.view = View::Settings;
     shots.push(("33-readme-settings-200pct", u, dark, 2.0));
@@ -277,6 +304,10 @@ pub fn run(dir: &str) {
     match render_tray(&g, &dir.join("14-tray-glyph.png")) {
         Ok(()) => log.push_str("14-tray-glyph: ok\n"),
         Err(e) => log.push_str(&format!("14-tray-glyph: {e}\n")),
+    }
+    match render_grab(&g, &dir.join("41-grab-cursor.png")) {
+        Ok(()) => log.push_str("41-grab-cursor: ok\n"),
+        Err(e) => log.push_str(&format!("41-grab-cursor: {e}\n")),
     }
     let _ = std::fs::write(dir.join("shots.txt"), log);
 }
