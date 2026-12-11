@@ -13,9 +13,20 @@
 //!                           arguments and stays until it exits.
 //!   anything else           a game: a window that records it was asked to close, then closes.
 //!
-//! It writes to the folder in FAKERIOT_RECORD. FAKERIOT_MODE `plain` shows an unmasked password
-//! box; `slow` waits five seconds before showing the form; `deceive-fails` makes Deceive end
-//! without starting the client, as the real one does when it can't get its certificate.
+//! Like client v144, the client keeps a "Stay signed in" session under `psl:` → `authorization:`
+//! in the private settings file named by ACCOUNTSWITCHER_RIOT_SETTINGS: it writes one there when
+//! the form is submitted with the box ticked, and when it starts with one it is signed straight
+//! in and shows no form.
+//!
+//! Like the real client, RiotClientServices.exe writes the lockfile named by
+//! ACCOUNTSWITCHER_RIOT_LOCKFILE when it starts (`Riot Client:<its pid>:<FAKERIOT_LOCK>`), so the
+//! local API it names belongs to a running client.
+//!
+//! It writes to the folder in FAKERIOT_RECORD. Its mode is the words in FAKERIOT_MODE, or else in
+//! `mode.txt` in that folder (which a test can change between switches): `plain` shows an
+//! unmasked password box; `slow` waits five seconds before showing the form; `deceive-fails`
+//! makes Deceive end without starting the client, as the real one does when it can't get its
+//! certificate.
 
 #![windows_subsystem = "windows"]
 
@@ -39,6 +50,14 @@ fn record(file: &str, line: &str) {
     }
 }
 
+/// Whether `word` is one of the mode's words.
+fn mode(word: &str) -> bool {
+    let words = std::env::var("FAKERIOT_MODE")
+        .ok()
+        .or_else(|| std::fs::read_to_string(PathBuf::from(std::env::var_os("FAKERIOT_RECORD")?).join("mode.txt")).ok());
+    words.is_some_and(|w| w.split_whitespace().any(|m| m == word))
+}
+
 fn exe_name() -> String {
     std::env::current_exe()
         .ok()
@@ -51,6 +70,11 @@ fn main() {
     if name.eq_ignore_ascii_case("RiotClientServices.exe") {
         let args: Vec<String> = std::env::args().skip(1).collect();
         record("services.txt", &args.join(" "));
+        if let (Some(file), Ok(lock)) =
+            (std::env::var_os("ACCOUNTSWITCHER_RIOT_LOCKFILE"), std::env::var("FAKERIOT_LOCK"))
+        {
+            let _ = std::fs::write(file, format!("Riot Client:{}:{lock}", std::process::id()));
+        }
         let ui = std::env::current_exe().unwrap().with_file_name("Riot Client.exe");
         if let Ok(mut child) = std::process::Command::new(ui).spawn() {
             let _ = child.wait();
@@ -61,7 +85,7 @@ fn main() {
         return deceive(&name);
     }
     let client = name.eq_ignore_ascii_case("Riot Client.exe");
-    if client && std::env::var("FAKERIOT_MODE").as_deref() == Ok("slow") {
+    if client && mode("slow") {
         std::thread::sleep(std::time::Duration::from_secs(5));
     }
     window(client);
@@ -104,7 +128,7 @@ fn client_from_records() -> Option<PathBuf> {
 fn deceive(name: &str) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     record("deceive.txt", &format!("{}|others={}", args.join(" "), others_named(name)));
-    if std::env::var("FAKERIOT_MODE").as_deref() == Ok("deceive-fails") {
+    if mode("deceive-fails") {
         return;
     }
     let product = match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
@@ -216,8 +240,10 @@ fn window(client: bool) {
         ) else {
             return;
         };
-        if client {
-            let masked = std::env::var("FAKERIOT_MODE").as_deref() != Ok("plain");
+        if client && saved_session() {
+            record("client.txt", "restored");
+        } else if client {
+            let masked = !mode("plain");
             let form = Arc::new(Mutex::new(Form { remember: true, masked, ..Default::default() }));
             let root: IRawElementProviderSimple = Element { id: ROOT, hwnd, form }.into();
             PROVIDER.with(|p| *p.borrow_mut() = Some(root));
@@ -249,6 +275,34 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
+}
+
+// ---- "Stay signed in" -----------------------------------------------------------------------
+
+fn settings_file() -> Option<PathBuf> {
+    std::env::var_os("ACCOUNTSWITCHER_RIOT_SETTINGS").map(PathBuf::from)
+}
+
+/// The private settings hold a saved session: an indented `authorization:` under `psl:`.
+fn saved_session() -> bool {
+    let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) else { return false };
+    let mut in_psl = false;
+    for line in text.lines() {
+        if !line.starts_with(' ') && !line.trim().is_empty() {
+            in_psl = line.trim_end() == "psl:";
+        } else if in_psl && line.trim_start().starts_with("authorization:") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Saves a session for "Stay signed in", as the real client does on sign-in.
+fn save_session(username: &str) {
+    let Some(file) = settings_file() else { return };
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let session = format!("psl:\r\n    authorization:\r\n        riot-client: \"session-of-{username}\"\r\n");
+    let _ = std::fs::write(file, session + &text);
 }
 
 // ---- UI Automation --------------------------------------------------------------------------
@@ -417,6 +471,9 @@ impl IInvokeProvider_Impl for Element_Impl {
         }
         let f = self.form.lock().unwrap();
         record("signin.txt", &format!("submitted|{}|{}|remember={}", f.username, f.password, f.remember));
+        if f.remember {
+            save_session(&f.username);
+        }
         Ok(())
     }
 }

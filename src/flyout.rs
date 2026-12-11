@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use accountswitcher::{accounts, prefs, riot};
+use accountswitcher::{accounts, deceive, prefs, riot};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -182,30 +182,47 @@ fn on_screen(hwnd: HWND) -> Option<(i32, i32, i32, i32, u8)> {
 
 /// Reads what the panel shows from the store, Riot's records and the registry.
 pub fn load(app: &mut App) {
-    let saved: Vec<Account> =
-        app.store.list().into_iter().map(|a| Account { nickname: a.nickname, username: a.username }).collect();
-    let order = prefs::get_string(prefs::ACCOUNT_ORDER).unwrap_or_default();
-    app.ui.accounts = accounts::ordered(saved, &order, |a| &a.nickname);
-    app.ui.last = prefs::get_string(prefs::LAST_ACCOUNT).filter(|l| app.ui.accounts.iter().any(|a| a.nickname == *l));
+    let (saved, last) = accounts::list(&app.store);
+    app.ui.accounts = saved
+        .into_iter()
+        .map(|a| Account {
+            known: a.record.is_some(),
+            rank: a.record.and_then(|r| r.rank),
+            nickname: a.nickname,
+            username: a.username,
+        })
+        .collect();
+    app.ui.last = last;
     app.ui.launch = prefs::get_string(prefs::LAUNCH).filter(|id| riot::LAUNCH_TARGETS.iter().any(|g| g.2 == id));
     app.ui.ask = prefs::get_bool(prefs::ASK_BEFORE_CLOSING, false);
     app.ui.deceive_path = prefs::get_string(prefs::DECEIVE_PATH).filter(|p| !p.is_empty());
     app.ui.deceive_sha256 = prefs::get_string(prefs::DECEIVE_SHA256).filter(|h| h.len() == 64);
+    app.ui.deceive_version = app.ui.deceive_path.as_deref().and_then(|p| deceive::version(std::path::Path::new(p)));
     let chosen = app.ui.deceive_path.is_some() && app.ui.deceive_sha256.is_some();
     app.ui.deceive = chosen && prefs::get_bool(prefs::USE_DECEIVE, false);
     app.ui.show_usernames = prefs::get_bool(prefs::SHOW_USERNAMES, true);
     app.ui.startup = prefs::starts_with_windows();
 }
 
+/// Shows another page of the panel, starting it afresh: no error, the given focus, scrolled to
+/// the top. Every page change goes through here.
+pub fn go(app: &mut App, view: View, focus: Option<Act>) {
+    app.ui.view = view;
+    app.ui.menu = None;
+    app.ui.error = None;
+    app.ui.focus = focus;
+    app.ui.scroll = 0.0;
+}
+
 /// Opens the flyout beside the tray icon. An add/edit form left open comes back as it was;
 /// anything else starts at the account list.
 pub fn show(app: &mut App) {
     load(app);
+    crate::refresh_ranks(app);
     let in_form = app.ui.form().is_some();
     if !in_form {
-        app.ui.view = View::Main;
+        go(app, View::Main, None);
         app.ui.error = app.pending_error.take();
-        app.ui.focus = None;
     } else if app.ui.focused_field().is_none() {
         app.ui.focus = Some(Act::Field(0));
     }
@@ -213,6 +230,7 @@ pub fn show(app: &mut App) {
         app.ui.updates = panel::Updates::Idle;
     }
     app.ui.hover = None;
+    app.ui.menu = None;
     app.ui.pressed = None;
     app.ui.drag = None;
     // A failed switch's message sits at the end of the flyout: on a short screen, scroll to it.
@@ -249,6 +267,7 @@ pub fn hide(app: &mut App) {
     app.ui.keyboard = false;
     app.ui.focus = app.ui.focused_field().map(Act::Field);
     app.ui.hover = None;
+    app.ui.menu = None;
     app.ui.pressed = None;
     app.ui.drag = None;
     if app.ui.motion.fades() {
@@ -272,7 +291,7 @@ fn finish_hide(app: &mut App) {
     app.fx(Fx::Show(app.panel, SW_HIDE));
     app.fx(Fx::Layered(app.panel, false));
     if app.ui.form().is_none() {
-        app.ui.view = View::Main;
+        go(app, View::Main, None);
     }
     app.ui.error = None;
     form::place_fields(app);

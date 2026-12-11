@@ -1,6 +1,8 @@
 //! Direct2D + DirectWrite drawing helpers, the Geist font and the theme palette.
 //! Also the tray glyph and the GDI copy of Geist for the text boxes.
 
+use std::cell::RefCell;
+
 use windows::core::{w, Interface, HSTRING};
 use windows::Win32::Foundation::{HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -8,10 +10,31 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
 use windows_numerics::Vector2;
 
 static GEIST: &[u8] = include_bytes!("../assets/Geist-Variable.woff2");
+
+macro_rules! rank_icons {
+    ($($tier:literal)*) => {
+        &[$(($tier, include_bytes!(concat!("../assets/ranks/", stringify!($tier), ".png")) as &[u8])),*]
+    };
+}
+
+/// Riot's VALORANT rank icons (64 px PNGs) by tier number; 1 and 2 are unused tiers. Riot's
+/// artwork, not covered by this project's licence: see assets/ranks/NOTICE.md.
+static RANK_ICONS: &[(u32, &[u8])] = rank_icons!(0 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27);
+
+/// Rank icons made for one render target, at the pixel sizes asked for so far. A bitmap belongs
+/// to the target that made it, so a new target starts afresh.
+#[derive(Default)]
+struct Icons {
+    wic: Option<IWICImagingFactory>,
+    rt: Option<ID2D1RenderTarget>,
+    made: Vec<(u32, u32, ID2D1Bitmap)>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb(pub u32);
@@ -51,27 +74,40 @@ impl Rgb {
 pub struct Theme {
     pub dark: bool,
     pub bg: Rgb,
-    /// Recessed track behind segmented controls, steppers and buttons.
-    pub track: Rgb,
-    /// The selected pill sitting on a track.
-    pub raised: Rgb,
-    pub hover: Rgb,
-    /// Switch track when off.
-    pub off: Rgb,
+    /// The window's outline, and the edge of menus and a lifted row.
+    pub edge: Rgb,
+    /// Rules between groups, and the hairline above the footer.
     pub line: Rgb,
+    /// The strip along the panel's foot.
+    pub footer: Rgb,
+    /// A row or quiet button under the pointer.
+    pub hover: Rgb,
+    /// Menus and a lifted (dragged) row.
+    pub menu: Rgb,
+    /// A menu item under the pointer.
+    pub menu_hover: Rgb,
+    /// Text boxes and drop-down buttons, with their outline.
+    pub field: Rgb,
+    pub field_line: Rgb,
+    /// The raised button: the one main action of a view.
+    pub raised: Rgb,
+    pub raised_hover: Rgb,
+    pub raised_line: Rgb,
     pub text: Rgb,
     pub muted: Rgb,
     pub faint: Rgb,
+    /// An empty check box's outline.
+    pub box_off: Rgb,
     pub accent: Rgb,
     /// The accent as text: moved towards white (dark) or black (light) until it reads at 4.5:1.
     pub accent_text: Rgb,
     pub bad: Rgb,
-    /// The strip along the panel's foot ("Then open").
-    pub footer: Rgb,
-    /// The dot beside the account last signed in to.
+    /// An error's text, softer than `bad` on its tinted card.
+    pub bad_text: Rgb,
+    /// "Close and sign in" under the pointer.
+    pub danger: Rgb,
+    /// The dot beside the account last signed in to, and a ticked box.
     pub live: Rgb,
-    /// Opacity of the soft shadow under raised pills and switch knobs.
-    pub shadow: f32,
 }
 
 impl Theme {
@@ -97,39 +133,53 @@ impl Theme {
                 dark,
                 accent_text: readable(Rgb(0x111113)),
                 bg: Rgb(0x111113),
-                track: Rgb(0x1C1C1F),
-                raised: Rgb(0x2E2E33),
-                hover: Rgb(0x27272A),
-                off: Rgb(0x3F3F46),
-                line: Rgb(0x27272A),
+                edge: Rgb(0x2A2A2E),
+                line: Rgb(0x222225),
+                footer: Rgb(0x0D0D0F),
+                hover: Rgb(0x1B1B1E),
+                menu: Rgb(0x18181B),
+                menu_hover: Rgb(0x242428),
+                field: Rgb(0x18181B),
+                field_line: Rgb(0x2A2A2E),
+                raised: Rgb(0x2A2A2F),
+                raised_hover: Rgb(0x323238),
+                raised_line: Rgb(0x38383E),
                 text: Rgb(0xFAFAFA),
                 muted: Rgb(0xA1A1AA),
                 // Quiet but still 4.5:1 on the background, for small labels.
-                faint: Rgb(0x84848D),
+                faint: Rgb(0x82828C),
+                box_off: Rgb(0x5C5C66),
                 accent,
                 bad: Rgb(0xFF8A80),
-                footer: Rgb(0x0C0C0E),
+                bad_text: Rgb(0xF4B4AE),
+                danger: Rgb(0xE5484D),
                 live: Rgb(0x4ADE80),
-                shadow: 0.35,
             }
         } else {
             Theme {
                 dark,
-                accent_text: readable(Rgb(0xF9F9FA)),
-                bg: Rgb(0xF9F9FA),
-                track: Rgb(0xECECEF),
+                accent_text: readable(Rgb(0xFAFAFA)),
+                bg: Rgb(0xFAFAFA),
+                edge: Rgb(0xE2E2E6),
+                line: Rgb(0xEBEBEE),
+                footer: Rgb(0xF4F4F5),
+                hover: Rgb(0xF0F0F2),
+                menu: Rgb(0xFFFFFF),
+                menu_hover: Rgb(0xF1F1F3),
+                field: Rgb(0xFFFFFF),
+                field_line: Rgb(0xE0E0E4),
                 raised: Rgb(0xFFFFFF),
-                hover: Rgb(0xE3E3E7),
-                off: Rgb(0xD4D4D8),
-                line: Rgb(0xE4E4E7),
+                raised_hover: Rgb(0xF6F6F7),
+                raised_line: Rgb(0xDCDCE0),
                 text: Rgb(0x18181B),
                 muted: Rgb(0x52525B),
-                faint: Rgb(0x71717A),
+                faint: Rgb(0x6B6B74),
+                box_off: Rgb(0xA1A1AA),
                 accent,
                 bad: Rgb(0xC42B1C),
-                footer: Rgb(0xF1F1F3),
+                bad_text: Rgb(0x9F2316),
+                danger: Rgb(0xC42B1C),
                 live: Rgb(0x16A34A),
-                shadow: 0.14,
             }
         }
     }
@@ -140,8 +190,12 @@ pub enum Font {
     Body,
     BodyMedium,
     Small,
+    /// Small, with every digit the same width, so numbers line up in a column.
+    Figures,
     Label,
     Tiny,
+    /// A view's title.
+    Title,
 }
 
 impl Font {
@@ -149,12 +203,14 @@ impl Font {
         match self {
             Font::Body => (13.0, DWRITE_FONT_WEIGHT_NORMAL),
             Font::BodyMedium => (13.0, DWRITE_FONT_WEIGHT_MEDIUM),
-            Font::Small => (12.0, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Small | Font::Figures => (12.0, DWRITE_FONT_WEIGHT_NORMAL),
             Font::Label => (12.0, DWRITE_FONT_WEIGHT_MEDIUM),
             Font::Tiny => (11.5, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Title => (13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
         }
     }
-    const ALL: [Font; 5] = [Font::Body, Font::BodyMedium, Font::Small, Font::Label, Font::Tiny];
+    const ALL: [Font; 7] =
+        [Font::Body, Font::BodyMedium, Font::Small, Font::Figures, Font::Label, Font::Tiny, Font::Title];
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,10 +226,13 @@ pub struct Gfx {
     collection: Option<IDWriteFontCollection>,
     family: HSTRING,
     formats: Vec<IDWriteTextFormat>,
+    /// Tabular figures, for `Font::Figures`.
+    figures: Option<IDWriteTypography>,
     /// Round caps for chevrons and check marks.
     round: ID2D1StrokeStyle,
     /// Geist registered with GDI for the native text boxes (None: they use the system font).
     gdi_geist: Option<HANDLE>,
+    icons: RefCell<Icons>,
 }
 
 impl Drop for Gfx {
@@ -213,7 +272,21 @@ impl Gfx {
                 },
                 None,
             )?;
-            let mut g = Gfx { d2d, dw, collection, family, formats: Vec::new(), round, gdi_geist };
+            let figures = dw.CreateTypography().ok().filter(|t| {
+                let tnum = DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 };
+                t.AddFontFeature(tnum).is_ok()
+            });
+            let mut g = Gfx {
+                d2d,
+                dw,
+                collection,
+                family,
+                formats: Vec::new(),
+                figures,
+                round,
+                gdi_geist,
+                icons: RefCell::default(),
+            };
             for f in Font::ALL {
                 let tf = g.make_format(f)?;
                 g.formats.push(tf);
@@ -273,16 +346,57 @@ impl Gfx {
         }
     }
 
+    /// Whether there is an icon for rank `tier`.
+    pub fn has_rank_icon(tier: u32) -> bool {
+        RANK_ICONS.iter().any(|(t, _)| *t == tier)
+    }
+
+    /// The icon for rank `tier`, `px` pixels square, made for `rt`. Needs COM.
+    fn rank_icon(&self, rt: &ID2D1RenderTarget, tier: u32, px: u32) -> Option<ID2D1Bitmap> {
+        let png = RANK_ICONS.iter().find(|(t, _)| *t == tier)?.1;
+        let mut icons = self.icons.borrow_mut();
+        if icons.rt.as_ref() != Some(rt) {
+            icons.made.clear();
+            icons.rt = Some(rt.clone());
+        }
+        if let Some((.., b)) = icons.made.iter().find(|(t, p, _)| *t == tier && *p == px) {
+            return Some(b.clone());
+        }
+        unsafe {
+            if icons.wic.is_none() {
+                icons.wic = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
+            }
+            let wic = icons.wic.as_ref()?;
+            let stream = wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(png).ok()?;
+            let frame = wic
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .ok()?
+                .GetFrame(0)
+                .ok()?;
+            // Scaled once to the exact size, so it stays sharp at any display scaling.
+            let scaler = wic.CreateBitmapScaler().ok()?;
+            scaler.Initialize(&frame, px, px, WICBitmapInterpolationModeHighQualityCubic).ok()?;
+            let pbgra = wic.CreateFormatConverter().ok()?;
+            pbgra
+                .Initialize(
+                    &scaler,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .ok()?;
+            let bitmap = rt.CreateBitmapFromWicBitmap(&pbgra, None).ok()?;
+            icons.made.push((tier, px, bitmap.clone()));
+            Some(bitmap)
+        }
+    }
+
     /// Off-screen software target over a WIC bitmap (`--shots`, debug builds only). Needs COM.
     #[cfg(debug_assertions)]
-    pub fn bitmap_target(
-        &self,
-        w: u32,
-        h: u32,
-        scale: f32,
-    ) -> windows::core::Result<(windows::Win32::Graphics::Imaging::IWICBitmap, ID2D1RenderTarget)> {
-        use windows::Win32::Graphics::Imaging::*;
-        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    pub fn bitmap_target(&self, w: u32, h: u32, scale: f32) -> windows::core::Result<(IWICBitmap, ID2D1RenderTarget)> {
         unsafe {
             let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let bmp = wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
@@ -306,7 +420,14 @@ impl Gfx {
     /// so the window is sized to exactly what is drawn.
     fn layout(&self, text: &str, font: Font, w: f32, h: f32) -> Option<IDWriteTextLayout> {
         let wide: Vec<u16> = text.encode_utf16().collect();
-        unsafe { self.dw.CreateTextLayout(&wide, self.format(font), w, h).ok() }
+        let layout = unsafe { self.dw.CreateTextLayout(&wide, self.format(font), w, h).ok()? };
+        if let (Font::Figures, Some(figures)) = (font, &self.figures) {
+            let all = DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 };
+            unsafe {
+                let _ = layout.SetTypography(figures, all);
+            }
+        }
+        Some(layout)
     }
 
     /// Width and height of `text` wrapped to `width` in this font.
@@ -314,17 +435,6 @@ impl Gfx {
         let mut m = DWRITE_TEXT_METRICS::default();
         match self.layout(text, font, width, 10_000.0) {
             Some(l) if unsafe { l.GetMetrics(&mut m) }.is_ok() => (m.widthIncludingTrailingWhitespace, m.height),
-            _ => (0.0, 0.0),
-        }
-    }
-
-    /// Height and baseline (from the line's top) of one line in this font, to put text of two sizes
-    /// on a shared baseline.
-    pub fn line_box(&self, font: Font) -> (f32, f32) {
-        let mut m = [DWRITE_LINE_METRICS::default()];
-        let mut n = 0;
-        match self.layout("Ag", font, 1000.0, 1000.0) {
-            Some(l) if unsafe { l.GetLineMetrics(Some(&mut m), &mut n) }.is_ok() => (m[0].height, m[0].baseline),
             _ => (0.0, 0.0),
         }
     }
@@ -530,6 +640,27 @@ impl<'a> Paint<'a> {
         &self.brush
     }
 
+    /// Rank `tier`'s icon in a `size` square at (`x`, `y`), at `opacity`.
+    pub fn rank_icon(&self, tier: u32, x: f32, y: f32, size: f32, opacity: f32) {
+        let (mut dpi, mut _y) = (96.0, 96.0);
+        unsafe { self.rt.GetDpi(&mut dpi, &mut _y) };
+        let s = dpi / 96.0;
+        let px = (size * s).round().max(1.0) as u32;
+        // On whole device pixels, so the pre-scaled icon is copied rather than resampled.
+        let (x, y, size) = ((x * s).round() / s, (y * s).round() / s, px as f32 / s);
+        if let Some(b) = self.g.rank_icon(self.rt, tier, px) {
+            unsafe {
+                self.rt.DrawBitmap(
+                    &b,
+                    Some(&rect(x, y, size, size)),
+                    opacity,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+        }
+    }
+
     /// The cycle glyph in a `size` square at (`x`, `y`), as the tray draws it.
     #[cfg(debug_assertions)]
     pub fn glyph(&self, x: f32, y: f32, size: f32, c: Rgb) {
@@ -575,16 +706,19 @@ impl<'a> Paint<'a> {
         }
     }
 
-    /// Soft shadow under a raised shape: a few widening, fading rounded rects, offset down 1 DIP.
-    pub fn shadow(&self, r: D2D_RECT_F, radius: f32, strength: f32) {
-        for (grow, a) in [(1.5, 0.25), (0.75, 0.45), (0.0, 0.7)] {
+    /// A wide, soft shadow under a floating shape (a menu, a lifted row): layers widening by
+    /// `blur` in all, offset down `dy`, their opacities adding up to about `strength`.
+    pub fn drop_shadow(&self, r: D2D_RECT_F, radius: f32, blur: f32, dy: f32, strength: f32) {
+        let n = 8;
+        for k in (1..=n).rev() {
+            let grow = blur * k as f32 / n as f32;
             let s = D2D_RECT_F {
                 left: r.left - grow,
-                top: r.top - grow + 1.0,
+                top: r.top - grow + dy,
                 right: r.right + grow,
-                bottom: r.bottom + grow + 1.0,
+                bottom: r.bottom + grow + dy,
             };
-            self.fill(s, radius + grow, Rgb(0), a * strength);
+            self.fill(s, radius + grow, Rgb(0), strength / n as f32);
         }
     }
 

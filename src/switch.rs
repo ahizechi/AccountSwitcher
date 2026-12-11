@@ -147,6 +147,13 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
     if !procs::close(&stale, Duration::ZERO) {
         return Err("The Riot Client didn't close, so the account wasn't switched.".into());
     }
+    // With "Stay signed in" ticked for the last account, the client would sign straight back in
+    // to it and never show the sign-in screen. Now that it's closed, forget that session.
+    if riot::forget_saved_session().is_err() {
+        return Err("Couldn't sign the Riot Client out of the last account. Open the Riot Client, sign out, \
+            then switch again."
+            .into());
+    }
     let starter = match &through {
         Some((deceive, args)) => {
             let mut cmd = Command::new(deceive);

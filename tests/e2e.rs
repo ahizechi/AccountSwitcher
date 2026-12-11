@@ -399,6 +399,15 @@ impl Harness {
         self.controls().into_iter().find(|c| c.1 == name)
     }
 
+    /// Opens the launch menu and chooses `game` in it.
+    fn choose_launch(&self, game: &str) {
+        let item = format!("Launch after sign-in: {game}");
+        self.press("Launch after sign-in");
+        assert!(wait(5, || self.has(&item)), "no {item:?} in {:?}", self.names());
+        self.press(&item);
+        assert!(wait(5, || !self.has(&item)), "the launch menu stayed open");
+    }
+
     fn has(&self, name: &str) -> bool {
         self.control(name).is_some()
     }
@@ -560,13 +569,18 @@ fn lists_saved_accounts_and_the_launch_choices() {
     assert_eq!((main.2.as_str(), smurf.2.as_str()), ("", "Last used"));
     assert!(h.has("Edit Daily") && h.has("Add account") && h.has("Settings"));
 
+    // What opens after sign-in is one button showing the choice; its menu lists them all.
+    assert_eq!(h.control("Launch after sign-in").expect("launch button").2, "League of Legends");
+    assert!(!h.has("Launch after sign-in: VALORANT"), "the menu is closed until opened");
+    h.press("Launch after sign-in");
+    assert!(wait(5, || h.has("Launch after sign-in: VALORANT")));
     let launch: Vec<(String, bool)> = h
         .controls()
         .into_iter()
         .filter(|c| c.1.starts_with("Launch after sign-in: "))
         .map(|c| (c.1, c.3 & STATE_SELECTED != 0))
         .collect();
-    let want = ["Client", "VALORANT", "League of Legends", "Teamfight Tactics"];
+    let want = ["Riot Client", "VALORANT", "League of Legends", "Teamfight Tactics"];
     assert_eq!(launch.len(), want.len());
     for ((name, on), w) in launch.iter().zip(want) {
         assert_eq!(name, &format!("Launch after sign-in: {w}"));
@@ -588,11 +602,14 @@ fn lists_saved_accounts_and_the_launch_choices() {
         assert!(wait(5, || h.view().as_deref() == Some(view)));
     }
 
-    // Choosing a game is saved.
+    // Choosing a game is saved, and closes the menu.
     h.press("Back from Add account");
-    assert!(wait(5, || h.has("Launch after sign-in: VALORANT")));
-    h.press("Launch after sign-in: VALORANT");
+    assert!(wait(5, || h.view().as_deref() == Some("AccountSwitcher")));
+    assert!(!h.has("Launch after sign-in: VALORANT"), "a new view starts with the menu closed");
+    h.choose_launch("VALORANT");
     assert!(wait(5, || h.setting("LaunchAfterSignIn").as_deref() == Some("valorant.live")));
+    assert!(wait(5, || !h.has("Launch after sign-in: VALORANT")), "the menu stayed open");
+    assert_eq!(h.control("Launch after sign-in").unwrap().2, "VALORANT");
 }
 
 #[test]
@@ -686,6 +703,26 @@ fn switching_signs_in_with_the_saved_account() {
 }
 
 #[test]
+fn a_session_kept_by_stay_signed_in_is_forgotten_so_the_chosen_account_signs_in() {
+    let mut h = Harness::new("remembered");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    // The client's private settings as v144 leaves them after a sign-in with "Stay signed in"
+    // ticked (values invented): the saved session, then the device id Riot knows this PC by.
+    let settings = h.root.join("RiotGamesPrivateSettings.yaml");
+    let device = "rso-authenticator:\r\n    tdid:\r\n        name: \"tdid\"\r\n        value: \"sample-device-id\"\r\n";
+    let saved = "psl:\r\n    authorization:\r\n        riot-client: \"session-of-sample-other\"\r\n";
+    std::fs::write(&settings, format!("{saved}{device}")).unwrap();
+    h.set_env("ACCOUNTSWITCHER_RIOT_SETTINGS", &settings.display().to_string());
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(60, || !h.record("signin.txt").is_empty()), "the client signed straight back in");
+    assert_eq!(h.record("signin.txt").trim(), "submitted|sample-daily|made-up-1|remember=false");
+    assert!(!h.record("client.txt").contains("restored"));
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), device, "only the saved session goes");
+    assert!(wait(10, || h.setting("LastAccount").as_deref() == Some("Daily")));
+}
+
+#[test]
 fn messages_from_other_programs_carry_nothing_the_app_trusts() {
     let mut h = Harness::new("forged");
     h.add_account("Daily", "sample-daily", "made-up-1");
@@ -771,8 +808,109 @@ fn accounts_cannot_be_switched_to_while_signing_in() {
     assert_eq!(main.2, "Signing in\u{2026}");
     assert!(main.3 & STATE_SYSTEM_UNAVAILABLE.0 as i32 != 0 && smurf.3 & STATE_SYSTEM_UNAVAILABLE.0 as i32 != 0);
     assert_eq!(h.control("Edit Smurf").unwrap().3 & STATE_SYSTEM_UNAVAILABLE.0 as i32, 0, "editing stays on");
+    assert_ne!(
+        h.control("Edit Daily").unwrap().3 & STATE_SYSTEM_UNAVAILABLE.0 as i32,
+        0,
+        "the account signing in was editable"
+    );
     assert!(h.status().contains("Signing in to Daily"));
+    // Nor can it be moved by keys, or the app quit under it.
+    h.focus("Edit Smurf");
+    h.alt_key(0x26); // Up
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(h.account_order(), ["Daily", "Smurf"], "an account moved during a switch");
+    h.press("Settings");
+    assert!(wait(5, || h.view().as_deref() == Some("Settings")));
+    assert_ne!(h.control("Quit AccountSwitcher").unwrap().3 & STATE_SYSTEM_UNAVAILABLE.0 as i32, 0, "Quit stayed on");
     assert!(wait(60, || !h.record("signin.txt").is_empty()));
+}
+
+#[test]
+fn a_double_click_acts_once_and_never_on_the_page_it_opens() {
+    let mut h = Harness::new("dblclick");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.launch(&["--settings"]);
+    assert!(wait(5, || h.view().as_deref() == Some("Settings")));
+    let double_click = |at: (i32, i32)| {
+        for (msg, buttons) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            h.mouse(msg, at, buttons);
+        }
+    };
+    // Back sits where the account list's first row appears.
+    double_click(h.centre("Back from Settings"));
+    assert!(wait(5, || h.view().as_deref() == Some("AccountSwitcher")));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(h.panel_open(), "the second click signed in to the first account");
+    assert_eq!(h.record("signin.txt"), "");
+
+    // Remove asks once; a double-click is still one press.
+    h.press("Edit Daily");
+    assert!(wait(5, || h.view().as_deref() == Some("Edit account")));
+    let remove = h.centre("Remove \u{201C}Daily\u{201D}");
+    double_click(remove);
+    assert!(wait(5, || h.has("Click again to remove \u{201C}Daily\u{201D}")));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(h.store().list().len(), 1, "a double-click removed the account");
+    // A second, separate click does.
+    h.mouse(WM_LBUTTONDOWN, remove, 1);
+    h.mouse(WM_LBUTTONUP, remove, 0);
+    assert!(wait(5, || h.store().list().is_empty()));
+}
+
+#[test]
+fn a_saved_session_that_cant_be_read_stops_the_switch() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut h = Harness::new("stuck");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    let settings = h.root.join("RiotGamesPrivateSettings.yaml");
+    std::fs::write(&settings, "psl:\r\n    authorization:\r\n        riot-client: \"session-of-sample-other\"\r\n")
+        .unwrap();
+    h.set_env("ACCOUNTSWITCHER_RIOT_SETTINGS", &settings.display().to_string());
+    // Something else (an antivirus scan, say) holds the file with no sharing.
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&settings).unwrap();
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(5, || !h.panel_open()));
+    std::thread::sleep(Duration::from_secs(3));
+    h.reopen();
+    assert!(
+        wait(20, || h.status().contains("Couldn't sign the Riot Client out")),
+        "status: {:?}, signed in: {:?}",
+        h.status(),
+        h.record("signin.txt")
+    );
+    assert_eq!(h.record("signin.txt"), "", "it signed in to whoever the client remembered");
+    assert_eq!(h.record("services.txt"), "", "the client was started anyway");
+    drop(held);
+}
+
+#[test]
+fn an_earlier_switchs_error_doesnt_come_back_after_one_works() {
+    let mut h = Harness::new("staleerror");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.add_account("Smurf", "sample-alt", "made-up-2");
+    // The first sign-in fails late, while Settings is open: a game starts before the form shows.
+    h.set_env("FAKERIOT_MODE", "slow");
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(5, || !h.panel_open()));
+    h.reopen();
+    h.press("Settings");
+    assert!(wait(5, || h.view().as_deref() == Some("Settings")));
+    let game = h.spawn(&h.root.join(r"Riot Games\VALORANT\live\FakeGame.exe"), &[]);
+    // The switch ends when it finds the form and the game beside it.
+    assert!(wait(30, || h.record("client.txt").contains("shown")), "the stand-in client didn't start");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(h.record("signin.txt"), "");
+    game.kill();
+    assert!(game.wait(Duration::from_secs(10)));
+    h.press("Back from Settings");
+    assert!(wait(5, || h.view().as_deref() == Some("AccountSwitcher")));
+    h.press("Sign in to Smurf");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "the second switch didn't sign in");
+    assert!(wait(10, || h.setting("LastAccount").as_deref() == Some("Smurf")));
+    h.reopen();
+    assert_eq!(h.status(), "", "the first switch's error came back");
 }
 
 // ---- Deceive ---------------------------------------------------------------------------------
@@ -923,14 +1061,14 @@ fn switching_through_deceive_starts_the_client_through_it() {
             "LoL --game-patchline live",
             "--launch-product=league_of_legends --launch-patchline=live --allow-direct-launch",
         ),
-        ("Sign in to Daily", Some("Client"), "RiotClient", ""),
+        ("Sign in to Daily", Some("Riot Client"), "RiotClient", ""),
     ];
     for (i, (account, game, args, launch)) in rounds.iter().enumerate() {
         if i > 0 {
             h.reopen();
         }
         if let Some(game) = game {
-            h.press(&format!("Launch after sign-in: {game}"));
+            h.choose_launch(game);
         }
         h.press(account);
         assert!(wait(60, || h.record("signin.txt").lines().count() == i + 1), "round {i}: nothing was submitted");
@@ -1093,7 +1231,8 @@ fn a_chosen_deceive_is_remembered() {
 
     // Settings chooses another (a newer Deceive, say) and comes back to Settings.
     h.press("Settings");
-    assert!(wait(5, || h.control("Choose Deceive").is_some_and(|c| c.2 == "Chosen")));
+    // Its value says it is chosen, with the version read from the copy (the stand-in is 1.18.0).
+    assert!(wait(5, || h.control("Choose Deceive").is_some_and(|c| c.2 == "Chosen, version 1.18.0")));
     h.press("Choose Deceive");
     let dialog = h.open_dialog();
     h.choose_in_dialog(dialog, &deceive);
@@ -1354,6 +1493,44 @@ fn keys_move_focus_and_escape_goes_back() {
 }
 
 #[test]
+fn a_menu_keeps_the_keys_until_escape_or_a_click_outside() {
+    let mut h = Harness::new("menu");
+    h.launch(&["--open"]);
+    let focused = || unsafe { h.accessible().and_then(|a| a.accFocus().ok()).and_then(|v| i32::try_from(&v).ok()) };
+    let id = |name: &str| h.control(name).map(|c| c.0);
+    // Enter opens it with focus on the choice in force.
+    h.focus("Launch after sign-in");
+    h.key(0x0D);
+    assert!(wait(5, || h.has("Launch after sign-in: Riot Client")));
+    let chosen =
+        h.controls().into_iter().find(|c| c.1.starts_with("Launch after sign-in: ") && c.3 & STATE_SELECTED != 0);
+    let chosen = chosen.expect("no choice selected").0;
+    assert!(wait(5, || focused() == Some(chosen)));
+    // The arrows stay inside it, round from the first item to the last.
+    h.focus("Launch after sign-in: Riot Client");
+    h.key(0x26); // Up
+    assert!(wait(5, || focused() == id("Launch after sign-in: Teamfight Tactics")));
+    h.key(0x28); // Down
+    assert!(wait(5, || focused() == id("Launch after sign-in: Riot Client")));
+    // Escape closes the menu, not the flyout, and focus goes back to its button.
+    h.key(0x1B);
+    assert!(wait(5, || !h.has("Launch after sign-in: Riot Client")), "the menu stayed open");
+    assert!(h.panel_open(), "Escape closed the flyout instead of the menu");
+    assert!(wait(5, || focused() == id("Launch after sign-in")));
+    // A click outside it only closes it: what is under the pointer isn't pressed.
+    h.press("Launch after sign-in");
+    assert!(wait(5, || h.has("Launch after sign-in: VALORANT")));
+    let (x, y) = h.centre("Add account");
+    let outside = (x / 8, y);
+    h.mouse(WM_LBUTTONDOWN, outside, 1);
+    h.mouse(WM_LBUTTONUP, outside, 0);
+    assert!(wait(5, || !h.has("Launch after sign-in: VALORANT")), "the menu stayed open");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(h.view().as_deref(), Some("AccountSwitcher"), "the click went through the menu");
+    assert_eq!(h.setting("LaunchAfterSignIn"), None, "closing the menu chose something");
+}
+
+#[test]
 fn settings_are_saved() {
     let mut h = Harness::new("settings");
     h.launch(&["--settings"]);
@@ -1366,7 +1543,10 @@ fn settings_are_saved() {
     assert_eq!(h.setting("AskBeforeClosingGame").as_deref(), Some("1"));
     let run = h.get(&format!(r"{}\Run", h.reg_key()), "AccountSwitcher");
     assert_eq!(run, Some(format!("\"{}\"", Path::new(APP).display())), "start with Windows points at this copy");
+    h.press("Theme");
+    assert!(wait(5, || h.has("Theme: Dark")));
     h.press("Theme: Dark");
+    assert!(wait(5, || !h.has("Theme: Dark")), "the theme menu stayed open");
     h.press("Accent: Violet");
     assert!(wait(5, || h.setting("Appearance").as_deref() == Some("dark")));
     assert!(wait(5, || h.setting("Accent").as_deref() == Some("violet")));
@@ -1394,6 +1574,307 @@ fn quit_removes_the_tray_icon_and_ends_the_app() {
     assert!(app.wait(Duration::from_secs(10)), "the app didn't end");
     assert_eq!(app.exit_code(), Some(0));
     assert_eq!(h.tray.messages().last(), Some(&2), "the tray icon was left behind: {:?}", h.tray.messages());
+}
+
+// ---- Ranks ----------------------------------------------------------------------------------
+
+const ACT_NOW: &str = "0f000000-0000-4000-8000-0000000000a2";
+const ACT_BEFORE: &str = "0f000000-0000-4000-8000-0000000000a1";
+const LOCK_PASSWORD: &str = "sample-lock-password";
+const GAME_VERSION: &str = "release-99.01-shipping-1-1";
+
+/// A player the stand-in Riot knows: login, player id, and competitive matches (act, tier, RR).
+struct Player {
+    username: String,
+    puuid: String,
+    matches: Vec<(&'static str, u32, u32)>,
+}
+
+#[derive(Default)]
+struct RiotState {
+    players: Vec<Player>,
+    /// Who the client says is signed in, instead of the login last submitted.
+    signed_in_as: Option<String>,
+    /// What the player-data host answers instead of a match history.
+    history_fails: Option<u16>,
+    /// The player is still busy signing in (a captcha, 2FA): the client has nobody's tokens yet.
+    hold_sign_in: bool,
+    /// Every request: its path, then whether it carried the right credentials.
+    requests: Vec<(String, bool)>,
+}
+
+/// The Riot Client's local API and Riot's player-data hosts, over plain HTTP on one port. Who is
+/// signed in is whoever the stand-in client last submitted.
+struct FakeRiotApi {
+    state: Arc<Mutex<RiotState>>,
+    port: u16,
+}
+
+impl FakeRiotApi {
+    fn start(h: &mut Harness) -> FakeRiotApi {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(Mutex::new(RiotState::default()));
+        let shared = state.clone();
+        let signins = h.root.join(r"record\signin.txt");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                let path = text.split(' ').nth(1).unwrap_or("").to_string();
+                let header = |name: &str| {
+                    text.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+                    })
+                };
+                let submitted = std::fs::read_to_string(&signins).unwrap_or_default();
+                let last = submitted.lines().last().and_then(|l| l.split('|').nth(1)).map(String::from);
+                let (status, body) = {
+                    let mut st = shared.lock().unwrap();
+                    let who = st.signed_in_as.clone().or(last);
+                    let me = who.as_deref().and_then(|u| st.players.iter().find(|p| p.username == u));
+                    let local_auth = header("Authorization")
+                        == Some(format!("Basic {}", base64(format!("riot:{LOCK_PASSWORD}").as_bytes())));
+                    let riot_auth = me.is_some_and(|p| {
+                        header("Authorization") == Some(format!("Bearer access-{}", p.username))
+                            && header("X-Riot-Entitlements-JWT") == Some(format!("entitlement-{}", p.username))
+                            && header("X-Riot-ClientVersion").as_deref() == Some(GAME_VERSION)
+                            && header("X-Riot-ClientPlatform").is_some_and(|v| !v.is_empty())
+                    });
+                    let local = !path.starts_with("/mmr/") && !path.starts_with("/content-service/");
+                    let ok = if local { local_auth } else { riot_auth };
+                    let answer = match path.as_str() {
+                        _ if !ok => (401, "{}".to_string()),
+                        "/entitlements/v1/token" if st.hold_sign_in => (404, "{}".to_string()),
+                        "/entitlements/v1/token" => match me {
+                            Some(p) => (200, format!(
+                                "{{\"accessToken\":\"access-{u}\",\"entitlements\":[],\"issuer\":\"https://example.com\",\"subject\":\"{id}\",\"token\":\"entitlement-{u}\"}}",
+                                u = p.username, id = p.puuid
+                            )),
+                            None => (404, "{\"errorCode\":\"RESOURCE_NOT_FOUND\"}".to_string()),
+                        },
+                        "/riotclient/region-locale" => (200, "{\"locale\":\"en_GB\",\"region\":\"EUW\",\"webLanguage\":\"en\",\"webRegion\":\"eu\"}".to_string()),
+                        "/product-session/v1/external-sessions" => (200, "{}".to_string()),
+                        "/rso-auth/v1/authorization/userinfo" => match me {
+                            Some(p) => (200, format!("{{\"userInfo\":{}}}", js(&format!("{{\"username\":\"{}\"}}", p.username)))),
+                            None => (404, "{}".to_string()),
+                        },
+                        "/content-service/v3/content" => (200, format!(
+                            "{{\"DisabledIDs\":[],\"Seasons\":[{{\"ID\":\"{ACT_BEFORE}\",\"Type\":\"act\",\"IsActive\":false}},{{\"ID\":\"{ACT_NOW}\",\"Type\":\"act\",\"IsActive\":true}}],\"Events\":[]}}"
+                        )),
+                        p if p.starts_with("/mmr/v1/players/") => {
+                            let id = p["/mmr/v1/players/".len()..].split('/').next().unwrap_or("");
+                            match (st.history_fails, st.players.iter().find(|x| x.puuid == id)) {
+                                (Some(code), _) => (code, "{}".to_string()),
+                                (None, Some(x)) => {
+                                    let n = x.matches.len() as u64;
+                                    let matches: Vec<String> = x.matches.iter().enumerate().map(|(i, (act, tier, rr))| format!(
+                                        "{{\"MatchID\":\"m{i}\",\"SeasonID\":\"{act}\",\"MatchStartTime\":{},\"TierAfterUpdate\":{tier},\"RankedRatingAfterUpdate\":{rr},\"RankedRatingEarned\":-12}}",
+                                        1_765_000_000_000u64 + (n - i as u64) * 3_600_000
+                                    )).collect();
+                                    (200, format!("{{\"Version\":1,\"Subject\":\"{id}\",\"Matches\":[{}]}}", matches.join(",")))
+                                }
+                                (None, None) => (404, "{}".to_string()),
+                            }
+                        }
+                        _ => (404, "{}".to_string()),
+                    };
+                    st.requests.push((path.clone(), ok));
+                    answer
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        // The stand-in client writes the lockfile when it starts, naming this API.
+        let lockfile = h.root.join("lockfile");
+        h.set_env("FAKERIOT_LOCK", &format!("{port}:{LOCK_PASSWORD}:http"));
+        let log = h.root.join("ShooterGame.log");
+        std::fs::write(
+            &log,
+            format!("LogShooter: Display: CI server version: {GAME_VERSION}\r\nLogHttp: GET https://glz-eu-1.eu.a.pvp.net/session\r\n"),
+        )
+        .unwrap();
+        h.set_env("ACCOUNTSWITCHER_RIOT_LOCKFILE", &lockfile.display().to_string());
+        h.set_env("ACCOUNTSWITCHER_VALORANT_LOG", &log.display().to_string());
+        h.set_env("ACCOUNTSWITCHER_RIOT_PD", &port.to_string());
+        FakeRiotApi { state, port }
+    }
+
+    fn player(&self, username: &str, puuid: &str, matches: Vec<(&'static str, u32, u32)>) {
+        let mut st = self.state.lock().unwrap();
+        st.players.retain(|p| p.username != username);
+        st.players.push(Player { username: username.into(), puuid: puuid.into(), matches });
+    }
+
+    /// Requests for `puuid`'s match history so far, and whether each carried the right tokens.
+    fn histories_of(&self, puuid: &str) -> Vec<bool> {
+        let st = self.state.lock().unwrap();
+        st.requests.iter().filter(|(p, _)| p.starts_with(&format!("/mmr/v1/players/{puuid}/"))).map(|r| r.1).collect()
+    }
+}
+
+impl Harness {
+    /// The rank record kept for `nickname`.
+    fn rank_record(&self, nickname: &str) -> Option<String> {
+        self.get(&format!(r"{}\Ranks", self.reg_key()), &nickname.to_lowercase())
+    }
+
+    fn set_rank_record(&self, nickname: &str, record: &str) {
+        let wide: Vec<u16> = record.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let _ = RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(format!(r"{}\Ranks", self.reg_key())),
+                &HSTRING::from(nickname.to_lowercase()),
+                REG_SZ.0,
+                Some(wide.as_ptr() as *const _),
+                (wide.len() * 2) as u32,
+            );
+        }
+    }
+
+    /// What a screen reader hears for `nickname`'s row.
+    fn row_value(&self, nickname: &str) -> String {
+        self.control(&format!("Sign in to {nickname}")).map(|c| c.2).unwrap_or_default()
+    }
+}
+
+const DAILY_ID: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+const SMURF_ID: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+const STRANGER_ID: &str = "aaaaaaaa-0000-4000-8000-000000000003";
+
+#[test]
+fn each_account_shows_its_rank_once_it_has_signed_in() {
+    let mut h = Harness::new("ranks");
+    let riot = FakeRiotApi::start(&mut h);
+    riot.player("sample-daily", DAILY_ID, vec![(ACT_NOW, 13, 45), (ACT_NOW, 12, 90)]);
+    // Smurf's last ranked match was in an earlier act.
+    riot.player("sample-alt", SMURF_ID, vec![(ACT_BEFORE, 20, 10)]);
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.add_account("Smurf", "sample-alt", "made-up-2");
+    h.launch(&["--open"]);
+    assert_eq!((h.row_value("Daily").as_str(), h.row_value("Smurf").as_str()), ("", ""), "nothing is known yet");
+
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
+    assert!(wait(30, || h.rank_record("Daily").is_some_and(|r| r.split(' ').count() == 4)), "no rank was read");
+    assert_eq!(h.rank_record("Daily").unwrap(), format!("{DAILY_ID} eu 13 45"));
+    assert!(riot.histories_of(DAILY_ID).iter().all(|ok| *ok), "a request went without the signed-in player's tokens");
+    h.reopen();
+    assert_eq!(h.row_value("Daily"), "Last used, Gold 2, 45 RR");
+    assert_eq!(h.row_value("Smurf"), "");
+
+    // Signed in as Smurf, Daily's rank is read through Smurf's session too.
+    riot.player("sample-daily", DAILY_ID, vec![(ACT_NOW, 14, 3), (ACT_NOW, 13, 45)]);
+    h.press("Sign in to Smurf");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 2), "nothing was submitted");
+    assert!(wait(30, || h.rank_record("Smurf").is_some_and(|r| r.split(' ').count() == 4)), "no rank was read");
+    assert!(wait(10, || h.rank_record("Daily").is_some_and(|r| *r == format!("{DAILY_ID} eu 14 3"))));
+    h.reopen();
+    assert_eq!(h.row_value("Smurf"), "Last used, Unranked");
+    assert_eq!(h.row_value("Daily"), "Gold 3, 3 RR");
+    let shown = format!("{:?} {}", h.controls(), h.status());
+    assert!(!shown.contains("access-") && !shown.contains("entitlement-") && !shown.contains(LOCK_PASSWORD));
+
+    // A renamed account keeps its rank; a removed one takes it along.
+    h.press("Edit Daily");
+    assert!(wait(5, || h.view().as_deref() == Some("Edit account")));
+    h.type_into(0, "Main");
+    h.press("Save");
+    assert!(wait(5, || h.has("Sign in to Main")), "{:?}", h.names());
+    assert_eq!(h.row_value("Main"), "Gold 3, 3 RR");
+    assert!(h.rank_record("Daily").is_none());
+    h.press("Edit Main");
+    assert!(wait(5, || h.has("Remove \u{201C}Main\u{201D}")));
+    h.press("Remove \u{201C}Main\u{201D}");
+    h.press("Click again to remove \u{201C}Main\u{201D}");
+    assert!(wait(5, || !h.has("Sign in to Main")));
+    assert!(h.rank_record("Main").is_none());
+}
+
+#[test]
+fn a_rank_is_never_kept_for_the_wrong_account() {
+    let mut h = Harness::new("rankwrong");
+    let riot = FakeRiotApi::start(&mut h);
+    riot.player("sample-daily", DAILY_ID, vec![(ACT_NOW, 13, 45)]);
+    riot.player("someone-else", STRANGER_ID, vec![(ACT_NOW, 27, 400)]);
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    // Someone else signs in by hand while the switch waits.
+    riot.state.lock().unwrap().signed_in_as = Some("someone-else".into());
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
+    assert!(wait(30, || !riot.histories_of(STRANGER_ID).is_empty()), "the signed-in player wasn't read");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(h.rank_record("Daily"), None);
+
+    // Riot refusing the history keeps the switch quiet: the id is learned, no rank is shown.
+    {
+        let mut st = riot.state.lock().unwrap();
+        st.signed_in_as = None;
+        st.history_fails = Some(401);
+    }
+    h.reopen();
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 2), "nothing was submitted");
+    assert!(
+        wait(30, || h.rank_record("Daily").as_deref() == Some(&format!("{DAILY_ID} eu"))),
+        "{:?}",
+        h.rank_record("Daily")
+    );
+    h.reopen();
+    assert_eq!(h.row_value("Daily"), "Last used");
+    assert_eq!(h.status(), "");
+}
+
+#[test]
+fn a_rank_is_read_even_when_signing_in_takes_over_a_minute() {
+    let mut h = Harness::new("rankslow");
+    let riot = FakeRiotApi::start(&mut h);
+    riot.player("sample-daily", DAILY_ID, vec![(ACT_NOW, 13, 45)]);
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    // A captcha keeps the player signing in for over a minute.
+    riot.state.lock().unwrap().hold_sign_in = true;
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
+    std::thread::sleep(Duration::from_secs(65));
+    riot.state.lock().unwrap().hold_sign_in = false;
+    assert!(
+        wait(30, || h.rank_record("Daily") == Some(format!("{DAILY_ID} eu 13 45"))),
+        "{:?}",
+        h.rank_record("Daily")
+    );
+}
+
+#[test]
+fn a_lockfile_left_by_a_closed_client_is_ignored() {
+    let mut h = Harness::new("stalelock");
+    let riot = FakeRiotApi::start(&mut h);
+    riot.player("sample-daily", DAILY_ID, vec![(ACT_NOW, 13, 45)]);
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.set_rank_record("Daily", &format!("{DAILY_ID} eu"));
+    // The client crashed and left its lockfile; something else (here, this test) has the pid now.
+    let lockfile = h.env.iter().find(|(k, _)| k == "ACCOUNTSWITCHER_RIOT_LOCKFILE").unwrap().1.clone();
+    let port = riot.port;
+    std::fs::write(&lockfile, format!("Riot Client:{}:{port}:{LOCK_PASSWORD}:http", std::process::id())).unwrap();
+    h.launch(&["--open"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(riot.state.lock().unwrap().requests.is_empty(), "the old client's password went to whoever has its port");
 }
 
 // ---- Installing and updating ------------------------------------------------------------------
@@ -1543,6 +2024,83 @@ fn waits_until_the_panel_is_closed_to_restart_into_an_update() {
     assert!(!h.app.as_ref().unwrap().wait(Duration::ZERO), "it restarted while the panel was open");
     h.key(0x1B); // Escape closes the panel
     assert!(h.app.as_ref().unwrap().wait(Duration::from_secs(20)), "it didn't restart once the panel closed");
+    let restarted = restarted(&mut h, &exe, pid).expect("the updated copy didn't start");
+    assert!(h.quit_copy(restarted));
+}
+
+#[test]
+fn an_update_waits_for_the_rank_read_after_a_switch() {
+    let mut h = Harness::new("updaterank");
+    let key = Key::new();
+    let exe = installed(&mut h, &key);
+    let riot = FakeRiotApi::start(&mut h);
+    riot.player("sample-daily", DAILY_ID, vec![(ACT_NOW, 13, 45)]);
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    riot.state.lock().unwrap().hold_sign_in = true;
+    let child = h.spawn(&exe, &["--open"]);
+    let pid = child.pid;
+    h.app = Some(child);
+    assert!(wait(20, || h.panel_open()));
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
+    // A mandatory release arrives while the app waits for the player to finish signing in.
+    let new = next(Version::current());
+    publish(&h.root.join("feed"), new, &build_as(new), &key, Some(new));
+    assert!(wait(20, || update::file_version(&exe) == Some(new)), "the update wasn't installed");
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!h.app.as_ref().unwrap().wait(Duration::ZERO), "it restarted while a rank was being read");
+    riot.state.lock().unwrap().hold_sign_in = false;
+    assert!(
+        wait(30, || h.rank_record("Daily") == Some(format!("{DAILY_ID} eu 13 45"))),
+        "{:?}",
+        h.rank_record("Daily")
+    );
+    assert!(h.app.as_ref().unwrap().wait(Duration::from_secs(30)), "it didn't restart once the read ended");
+    let restarted = restarted(&mut h, &exe, pid).expect("the updated copy didn't start");
+    assert!(h.quit_copy(restarted));
+}
+
+#[test]
+fn an_update_asked_for_during_a_switch_waits_for_it_to_finish() {
+    let mut h = Harness::new("updateasked");
+    let key = Key::new();
+    let exe = installed(&mut h, &key);
+    let riot = FakeRiotApi::start(&mut h);
+    riot.player("sample-daily", DAILY_ID, vec![(ACT_NOW, 13, 45)]);
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    riot.state.lock().unwrap().hold_sign_in = true;
+    // The client takes a while to open, so the version is clicked while the switch is running.
+    h.set_env("FAKERIOT_MODE", "slow");
+    let new = next(Version::current());
+    publish(&h.root.join("feed"), new, &build_as(new), &key, Some(Version::current()));
+    let child = h.spawn(&exe, &["--open"]);
+    let pid = child.pid;
+    h.app = Some(child);
+    assert!(wait(20, || h.panel_open()));
+    h.press("Sign in to Daily");
+    assert!(wait(5, || !h.panel_open()));
+    // Starting the installed copy again opens the running one's panel.
+    assert!(h.spawn(&exe, &[]).wait(Duration::from_secs(10)));
+    assert!(wait(10, || h.panel_open()), "the panel didn't open");
+    h.press("Settings");
+    assert!(wait(5, || h.view().as_deref() == Some("Settings")), "{:?}", h.view());
+    let check = format!("Version {}. Check for updates", Version::current());
+    assert!(wait(10, || h.has(&check)), "{:?}", h.names());
+    h.press(&check);
+    assert!(wait(20, || update::file_version(&exe) == Some(new)), "the update wasn't installed");
+    // It neither quits the switch halfway nor the rank read that follows it.
+    let app = h.app.as_ref().unwrap();
+    assert!(wait(60, || app.wait(Duration::ZERO) || h.record("signin.txt").lines().count() == 1));
+    assert_eq!(h.record("signin.txt").lines().count(), 1, "it restarted in the middle of the switch");
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!app.wait(Duration::ZERO), "it restarted while a rank was being read");
+    riot.state.lock().unwrap().hold_sign_in = false;
+    assert!(
+        wait(30, || h.rank_record("Daily") == Some(format!("{DAILY_ID} eu 13 45"))),
+        "{:?}",
+        h.rank_record("Daily")
+    );
+    assert!(h.app.as_ref().unwrap().wait(Duration::from_secs(30)), "it didn't restart once the read ended");
     let restarted = restarted(&mut h, &exe, pid).expect("the updated copy didn't start");
     assert!(h.quit_copy(restarted));
 }

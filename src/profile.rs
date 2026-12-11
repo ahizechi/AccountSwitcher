@@ -65,6 +65,40 @@ pub fn riot_data() -> PathBuf {
     })
 }
 
+/// The file the Riot Client writes while it runs, naming its local API's port and password:
+/// `%LOCALAPPDATA%\Riot Games\Riot Client\Config\lockfile`, or a test file.
+pub fn riot_lockfile() -> Option<PathBuf> {
+    if name().is_some() {
+        return test_dir("ACCOUNTSWITCHER_RIOT_LOCKFILE");
+    }
+    std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join(r"Riot Games\Riot Client\Config\lockfile"))
+}
+
+/// The Riot Client's private settings, where "Stay signed in" keeps the signed-in session:
+/// `%LOCALAPPDATA%\Riot Games\Riot Client\Data\RiotGamesPrivateSettings.yaml`, or a test file.
+pub fn riot_private_settings() -> Option<PathBuf> {
+    if name().is_some() {
+        return test_dir("ACCOUNTSWITCHER_RIOT_SETTINGS");
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(|l| PathBuf::from(l).join(r"Riot Games\Riot Client\Data\RiotGamesPrivateSettings.yaml"))
+}
+
+/// VALORANT's log from its last start, which names its version and server shard:
+/// `%LOCALAPPDATA%\VALORANT\Saved\Logs\ShooterGame.log`, or a test file.
+pub fn valorant_log() -> Option<PathBuf> {
+    if name().is_some() {
+        return test_dir("ACCOUNTSWITCHER_VALORANT_LOG");
+    }
+    std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join(r"VALORANT\Saved\Logs\ShooterGame.log"))
+}
+
+/// The port of a plain-HTTP stand-in for Riot's player-data hosts (tests only).
+pub fn player_data_port() -> Option<u16> {
+    name()?;
+    std::env::var("ACCOUNTSWITCHER_RIOT_PD").ok()?.parse().ok()
+}
+
 /// Where the app installs itself: `%LOCALAPPDATA%\Programs\AccountSwitcher`. A test profile has
 /// only its own test folder, or none.
 pub fn install_dir() -> Option<PathBuf> {

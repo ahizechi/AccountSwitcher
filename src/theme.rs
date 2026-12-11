@@ -29,8 +29,8 @@ pub struct FieldColours {
 
 impl FieldColours {
     pub fn new(t: &Theme) -> FieldColours {
-        let brush = unsafe { CreateSolidBrush(colorref(t.track)) };
-        FieldColours { text: colorref(t.text), back: colorref(t.track), brush }
+        let brush = unsafe { CreateSolidBrush(colorref(t.field)) };
+        FieldColours { text: colorref(t.text), back: colorref(t.field), brush }
     }
 }
 
@@ -88,7 +88,7 @@ pub fn apply_dwm(hwnd: HWND, t: &Theme) {
         let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &corner as *const _ as _, 4);
         let dark: u32 = t.dark as u32;
         let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(20), &dark as *const _ as _, 4);
-        let border = colorref(t.line).0;
+        let border = colorref(t.edge).0;
         let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(34), &border as *const _ as _, 4);
     }
 }

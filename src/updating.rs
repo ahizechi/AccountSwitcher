@@ -12,9 +12,9 @@ use crate::{deliver, flyout, quit, with, App, Done, Win};
 
 /// Looks for a new release (main window timer).
 const T_UPDATE: usize = 5;
-/// An update is in place: restarts into it once nobody is using the app (main window timer).
+/// An update is in place: restarts into it once the app is free (main window timer).
 const T_RESTART: usize = 6;
-/// How often a waiting restart looks again whether the app is in use (milliseconds).
+/// How often a waiting restart looks again whether the app is free (milliseconds).
 const RESTART_POLL: u32 = 2000;
 
 /// What an update check found.
@@ -96,8 +96,8 @@ pub fn on_done(app: &mut App, result: Result<Found, String>) {
                 Found::Optional | Found::Nothing => {}
             }
             if app.updated_to.is_some() {
-                // Asked for: restart now, back into Settings' panel. Otherwise once nobody is using it.
-                return if asked { restart(app, true) } else { restart_when_idle(app) };
+                app.restart_asked |= asked;
+                return restart_when_free(app);
             }
             if asked {
                 app.ui.updates = Updates::UpToDate;
@@ -116,15 +116,21 @@ pub fn on_done(app: &mut App, result: Result<Found, String>) {
     flyout::refresh(app);
 }
 
-/// Nobody is using the app: the panel is closed, no switch is running and no account form is
-/// half filled in (its text survives the panel closing).
-fn idle(app: &App) -> bool {
-    matches!(app.win, Win::Hidden { .. }) && app.ui.busy.is_none() && !matches!(app.ui.view, View::Form(_))
+/// Restarting now would cut nothing short: no switch or look for ranks is running and no Open
+/// dialog for Deceive is up. An update the user didn't ask for also waits until nobody is using
+/// the app: the panel is closed and no account form is half filled in (its text survives the
+/// panel closing).
+fn free(app: &App) -> bool {
+    let working = app.ui.busy.is_some() || app.reading_ranks > 0 || app.picking;
+    let in_use = !matches!(app.win, Win::Hidden { .. }) || matches!(app.ui.view, View::Form(_));
+    !working && (app.restart_asked || !in_use)
 }
 
-fn restart_when_idle(app: &mut App) {
-    if idle(app) {
-        restart(app, false);
+/// Restarts into the update now if the app is free, otherwise once it is (back into the panel
+/// when the user asked for the update).
+fn restart_when_free(app: &mut App) {
+    if free(app) {
+        restart(app, app.restart_asked);
     } else {
         unsafe { SetTimer(Some(app.main), T_RESTART, RESTART_POLL, None) };
     }
@@ -142,6 +148,7 @@ fn restart(app: &mut App, open: bool) {
         Ok(_) => quit(app),
         Err(_) => {
             app.updated_to = None;
+            app.restart_asked = false;
             app.ui.updates = Updates::Idle;
             app.ui.error = Some("AccountSwitcher was updated. Quit and start it again to finish.".into());
             flyout::refresh(app);
@@ -164,8 +171,8 @@ pub fn on_timer(hwnd: HWND, id: usize) {
     }
     if id == T_RESTART {
         let waiting = with(|a| {
-            if a.updated_to.is_some() && idle(a) {
-                restart(a, false);
+            if a.updated_to.is_some() && free(a) {
+                restart(a, a.restart_asked);
             }
             a.updated_to.is_some()
         });

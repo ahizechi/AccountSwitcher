@@ -13,11 +13,9 @@ use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use windows::core::HSTRING;
-use windows::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, FILE_SHARE_READ,
-};
+use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
+use crate::fileversion::VersionInfo;
 use crate::{json, profile, update};
 
 /// Deceive's release list on GitHub (it has far fewer than 100 releases).
@@ -163,35 +161,12 @@ pub fn official_digests() -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The program's version ("1.18.0"), from its version information: major, minor and build.
+pub fn version(exe: &Path) -> Option<String> {
+    update::file_version(exe).filter(|v| *v != update::Version(0, 0, 0)).map(|v| v.to_string())
+}
+
 /// The program's version information gives "Deceive" as its product name, in any of its languages.
 fn is_deceive_product(exe: &Path) -> bool {
-    let path = HSTRING::from(exe.as_os_str());
-    unsafe {
-        let size = GetFileVersionInfoSizeW(&path, None);
-        if size == 0 || size > 1024 * 1024 {
-            return false;
-        }
-        // u32s keep the block aligned for the u16 text read from it.
-        let mut data = vec![0u32; (size as usize).div_ceil(4)];
-        if GetFileVersionInfoW(&path, None, size, data.as_mut_ptr() as *mut _).is_err() {
-            return false;
-        }
-        let block = data.as_ptr() as *const std::ffi::c_void;
-        // `units` turns the length Windows reports into u16s: bytes for the translation table,
-        // characters (counting the NUL) for text.
-        let query = |key: &str, units: fn(u32) -> usize| -> Option<&[u16]> {
-            let mut value: *mut u16 = std::ptr::null_mut();
-            let mut len = 0u32;
-            let found = VerQueryValueW(block, &HSTRING::from(key), &mut value as *mut _ as *mut _, &mut len);
-            (found.as_bool() && !value.is_null()).then(|| std::slice::from_raw_parts(value, units(len)))
-        };
-        // Language and code page pairs, then each one's product name.
-        let Some(table) = query("\\VarFileInfo\\Translation", |bytes| bytes as usize / 2) else { return false };
-        table.as_chunks::<2>().0.iter().any(|[language, code_page]| {
-            let key = format!("\\StringFileInfo\\{language:04x}{code_page:04x}\\ProductName");
-            query(&key, |chars| chars as usize).is_some_and(|name| {
-                String::from_utf16_lossy(name).trim_end_matches('\0').trim().eq_ignore_ascii_case("Deceive")
-            })
-        })
-    }
+    VersionInfo::read(exe).is_some_and(|v| v.product_names().iter().any(|n| n.trim().eq_ignore_ascii_case("Deceive")))
 }

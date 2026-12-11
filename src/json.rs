@@ -173,7 +173,13 @@ impl Parser<'_> {
         if !self.take(b'"') {
             return None;
         }
-        let mut out = String::new();
+        // Sized to the quoted text first (escapes only shrink it), so a token in it is never left
+        // behind in a smaller buffer that was outgrown.
+        let mut end = self.pos;
+        while let Some(&b) = self.s.get(end).filter(|b| **b != b'"') {
+            end += if b == b'\\' { 2 } else { 1 };
+        }
+        let mut out = String::with_capacity(end.min(self.s.len()) - self.pos);
         loop {
             let c = *self.s.get(self.pos)?;
             self.pos += 1;

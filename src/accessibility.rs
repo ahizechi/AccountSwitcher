@@ -135,6 +135,7 @@ impl IAccessible_Impl for Panel_Impl {
                 ControlKind::Choice(_) => ROLE_SYSTEM_RADIOBUTTON,
                 ControlKind::Toggle(_) => ROLE_SYSTEM_CHECKBUTTON,
                 ControlKind::Field => ROLE_SYSTEM_TEXT,
+                ControlKind::Menu(_) => ROLE_SYSTEM_BUTTONMENU,
             };
             Ok((role as i32).into())
         })
@@ -157,6 +158,11 @@ impl IAccessible_Impl for Panel_Impl {
             }
             if matches!(control.kind, ControlKind::Toggle(true)) {
                 state |= STATE_SYSTEM_CHECKED;
+            }
+            match control.kind {
+                ControlKind::Menu(true) => state |= STATE_SYSTEM_EXPANDED,
+                ControlKind::Menu(false) => state |= STATE_SYSTEM_COLLAPSED,
+                _ => {}
             }
             if control.area.bottom <= app.ui.scroll || control.area.top >= app.ui.scroll + app.ui.viewport {
                 state |= STATE_SYSTEM_OFFSCREEN.0;
@@ -200,6 +206,8 @@ impl IAccessible_Impl for Panel_Impl {
                 ControlKind::Toggle(_) => "Toggle",
                 ControlKind::Choice(_) => "Select",
                 ControlKind::Field => "Focus",
+                ControlKind::Menu(true) => "Close",
+                ControlKind::Menu(false) => "Open",
                 _ => "Press",
             }))
         })

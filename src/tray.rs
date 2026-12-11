@@ -95,13 +95,13 @@ pub fn remove(app: &App) {
     }
 }
 
-/// A notification beside the icon: a warning, or news (an update).
-pub fn balloon(app: &App, title: &str, text: &str, warning: bool) {
+/// A warning beside the icon.
+pub fn warn(app: &App, title: &str, text: &str) {
     let mut n = nid(app);
     n.uFlags = NIF_INFO;
     copy_wide(&mut n.szInfoTitle, title);
     copy_wide(&mut n.szInfo, text);
-    n.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+    n.dwInfoFlags = NIIF_WARNING;
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &n);
     }

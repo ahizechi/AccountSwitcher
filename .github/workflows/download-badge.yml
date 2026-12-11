@@ -1,7 +1,7 @@
 name: download-badge
 
-# Counts downloads of the AccountSwitcher .exe across every release and saves the total as
-# downloads.json on the badges branch, which the README's Downloads badge reads.
+# Counts downloads of the AccountSwitcher .exe across every release and draws the total as
+# downloads.svg on the badges branch, which the README shows as its Downloads badge.
 on:
   schedule:
     - cron: "17 */6 * * *"
@@ -36,6 +36,21 @@ jobs:
             else { s = sprintf("%.1f", int(n / 100000) / 10); sub(/\.0$/, "", s); printf "%sM", s }
           }')
           echo "Installer downloads: $total ($message)"
+          # The badge is drawn here rather than by a badge service, whose slow replies GitHub's
+          # image proxy gives up on. Widths are tenths of a pixel of 11 px Verdana.
+          text=$(awk -v m="$message" 'BEGIN { for (i = 1; i <= length(m); i++) { c = substr(m, i, 1)
+            t += c == "." ? 40 : c == "M" ? 90 : 70 } print t }')
+          width=$((71 + text / 10 + 10))
+          x=$((710 + (text / 10 + 10) * 5 - 10))
+          shadow() { printf '<text x="%s" y="150" fill-opacity=".8" filter="url(#b)" textLength="%s">%s</text><text x="%s" y="150" fill-opacity=".3" textLength="%s">%s</text>' "$@" "$@"; }
+          svg=$(printf '<svg xmlns="http://www.w3.org/2000/svg" width="%s" height="20" role="img" aria-label="Downloads: %s"><title>Downloads: %s</title>' "$width" "$message" "$message"
+            printf '<filter id="b"><feGaussianBlur stdDeviation="16"/></filter><linearGradient id="s" x2="0" y2="100%%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>'
+            printf '<clipPath id="r"><rect width="%s" height="20" rx="3"/></clipPath><g clip-path="url(#r)"><rect width="71" height="20" fill="#555"/><rect x="71" width="%s" height="20" fill="#4b0"/><rect width="%s" height="20" fill="url(#s)"/></g>' "$width" "$((width - 71))" "$width"
+            printf '<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110"><g transform="scale(.1)"><g aria-hidden="true" fill="#010101">'
+            shadow 365 610 Downloads
+            printf '</g><text x="365" y="140" textLength="610">Downloads</text><g aria-hidden="true" fill="#010101">'
+            shadow "$x" "$text" "$message"
+            printf '</g><text x="%s" y="140" textLength="%s">%s</text></g></g></svg>\n' "$x" "$text" "$message")
 
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git init -q -b badges badge && cd badge
@@ -44,8 +59,9 @@ jobs:
           git config http.https://github.com/.extraheader "$auth"
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
           if git fetch -q --depth 1 origin badges; then git checkout -q -B badges FETCH_HEAD; fi
-          printf '{"schemaVersion":1,"label":"Downloads","message":"%s","color":"brightgreen"}\n' "$message" > downloads.json
-          git add downloads.json
+          printf '%s\n' "$svg" > downloads.svg
+          git rm -q --ignore-unmatch downloads.json
+          git add downloads.svg
           if git diff --cached --quiet; then echo "Badge unchanged."; exit 0; fi
           git commit -q -m "chore: update installer downloads to $total"
           git push -q origin HEAD:badges

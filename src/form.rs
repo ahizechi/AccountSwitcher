@@ -4,7 +4,6 @@
 
 use accountswitcher::accounts;
 use accountswitcher::creds::{wipe, Secret};
-use accountswitcher::prefs;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::DeleteObject;
@@ -21,6 +20,7 @@ const EM_GETSEL: u32 = 0x00B0;
 const EM_SETSEL: u32 = 0x00B1;
 const EM_REPLACESEL: u32 = 0x00C2;
 const EM_LIMITTEXT: u32 = 0x00C5;
+const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETMARGINS: u32 = 0x00D3;
 const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 pub const EN_SETFOCUS: u32 = 0x0100;
@@ -159,11 +159,12 @@ pub fn open(app: &mut App, editing: Option<String>) {
     app.fx(Fx::Text(app.fields[1], username.clone()));
     app.fx(Fx::Text(app.fields[PASSWORD], String::new()));
     name_field(app.fields[PASSWORD], field_name(PASSWORD, editing.is_some()));
+    // Editing, faint bullets stand for the saved password until the box gets focus.
+    let cue =
+        if editing.is_some() { w!("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}") } else { w!("") };
+    app.fx(Fx::Send(app.fields[PASSWORD], EM_SETCUEBANNER, WPARAM(0), LPARAM(cue.as_ptr() as isize)));
     app.ui.field_text = [nickname, username];
-    app.ui.view = View::Form(Form { editing, ..Default::default() });
-    app.ui.error = None;
-    app.ui.scroll = 0.0;
-    app.ui.focus = Some(Act::Field(0));
+    flyout::go(app, View::Form(Form { editing, ..Default::default() }), Some(Act::Field(0)));
     flyout::refresh(app);
     sync_focus(app);
 }
@@ -173,13 +174,12 @@ pub fn open(app: &mut App, editing: Option<String>) {
 pub fn close(app: &mut App) {
     clear_fields(app);
     let editing = app.ui.form().and_then(|f| f.editing.clone());
-    app.ui.view = View::Main;
     flyout::load(app);
     let opener = match editing {
         Some(name) => app.ui.accounts.iter().position(|a| a.nickname == name).map(Act::Edit),
         None => Some(Act::Add),
     };
-    app.ui.focus = opener.filter(|_| app.ui.keyboard);
+    flyout::go(app, View::Main, opener.filter(|_| app.ui.keyboard));
     flyout::refresh(app);
     sync_focus(app);
 }
@@ -204,22 +204,13 @@ pub fn save(app: &mut App) {
         accounts::validate(&nickname, &username, password.as_ref().map(|p| p.len()), &existing, old.as_deref())
             .map_err(|i| i.message().to_string())
             .and_then(|()| match (&old, &password) {
-                (None, Some(p)) => app.store.save(&nickname, &username, p),
+                (None, Some(p)) => accounts::add(&app.store, &nickname, &username, p),
                 (None, None) => Err(accounts::Invalid::PasswordEmpty.message().to_string()),
-                (Some(o), p) => app.store.update(o, &nickname, &username, p.as_ref()),
+                (Some(o), p) => accounts::edit(&app.store, o, &nickname, &username, p.as_ref()),
             });
     drop(password);
     match result {
-        Ok(()) => {
-            if old.is_some() && old == prefs::get_string(prefs::LAST_ACCOUNT) {
-                prefs::set_string(prefs::LAST_ACCOUNT, &nickname);
-            }
-            // A renamed account keeps its place in the list.
-            if let (Some(o), Some(order)) = (&old, prefs::get_string(prefs::ACCOUNT_ORDER)) {
-                prefs::set_string(prefs::ACCOUNT_ORDER, &accounts::renamed_in_order(&order, o, &nickname));
-            }
-            close(app);
-        }
+        Ok(()) => close(app),
         Err(e) => show_error(app, e),
     }
 }
@@ -233,16 +224,8 @@ pub fn remove(app: &mut App) {
         flyout::refresh(app);
         return;
     }
-    match app.store.delete(&name) {
-        Ok(()) => {
-            if prefs::get_string(prefs::LAST_ACCOUNT).as_deref() == Some(name.as_str()) {
-                prefs::set_string(prefs::LAST_ACCOUNT, "");
-            }
-            if let Some(order) = prefs::get_string(prefs::ACCOUNT_ORDER) {
-                prefs::set_string(prefs::ACCOUNT_ORDER, &accounts::removed_from_order(&order, &name));
-            }
-            close(app);
-        }
+    match accounts::remove(&app.store, &name) {
+        Ok(()) => close(app),
         Err(e) => show_error(app, e),
     }
 }

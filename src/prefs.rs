@@ -137,6 +137,24 @@ pub fn set_string(name: &str, value: &str) {
     set_string_at(&profile::registry_key(), name, value);
 }
 
+/// A string value in the settings key's subkey `sub`.
+pub fn get_string_in(sub: &str, name: &str) -> Option<String> {
+    get_string_at(&format!(r"{}\{sub}", profile::registry_key()), name)
+}
+
+pub fn set_string_in(sub: &str, name: &str, value: &str) {
+    set_string_at(&format!(r"{}\{sub}", profile::registry_key()), name, value);
+}
+
+pub fn delete_in(sub: &str, name: &str) {
+    if let Some(k) = open(&format!(r"{}\{sub}", profile::registry_key())) {
+        unsafe {
+            let _ = RegDeleteValueW(k, &HSTRING::from(name));
+            let _ = RegCloseKey(k);
+        }
+    }
+}
+
 fn exe_command() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     Some(format!("\"{}\"", exe.display()))

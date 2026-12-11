@@ -4,23 +4,29 @@
 
 use std::path::Path;
 
+use accountswitcher::rank::Rank;
+
 use windows::core::{GUID, HSTRING};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 
 use crate::gfx::{Gfx, Paint, Rgb, Theme};
-use crate::panel::{Account, Act, Drag, Form, Ui, Updates, View, ROWS_TOP, ROW_PITCH, WIDTH};
+use crate::panel::{Account, Act, Drag, Form, Menu, Ui, Updates, View, ROWS_TOP, WIDTH};
 
 fn account(nickname: &str, username: &str) -> Account {
-    Account { nickname: nickname.into(), username: username.into() }
+    Account { nickname: nickname.into(), username: username.into(), known: false, rank: None }
+}
+
+fn ranked(nickname: &str, username: &str, tier: u32, rr: u32) -> Account {
+    Account { known: true, rank: Some(Rank { tier, rr }), ..account(nickname, username) }
 }
 
 fn sample() -> Ui {
     let mut ui = Ui::new();
     ui.accounts = vec![
-        account("Daily", "sample-daily"),
-        account("Smurf", "sample-alt"),
-        account("Ranked grind", "sample-grind"),
+        ranked("Daily", "sample-daily", 13, 45),
+        ranked("Smurf", "sample-alt", 0, 0),
+        ranked("Ranked grind", "sample-grind", 25, 112),
         account("Unrated with friends", "a-long-sample-username-2026"),
     ];
     ui.updates = Updates::Idle;
@@ -40,7 +46,7 @@ fn render(g: &Gfx, ui: &mut Ui, t: &Theme, scale: f32, path: &Path) -> windows::
         let p = Paint::new(&rt, g)?;
         ui.render(g, Some(&p), t, 0);
         // Outline like the DWM border on the real window.
-        p.stroke(crate::gfx::rect(0.0, 0.0, WIDTH, h), 8.0, t.line, 1.0, 1.0);
+        p.stroke(crate::gfx::rect(0.5, 0.5, WIDTH - 1.0, h - 1.0), 8.0, t.edge, 1.0, 1.0);
         rt.EndDraw(None, None)?;
         save_png(&bmp, path)
     }
@@ -129,6 +135,7 @@ pub fn run(dir: &str) {
         error: Some("Another saved account already uses this nickname.".into()),
         remove_armed: true,
     });
+    u.field_text = ["Daily".into(), "sample-alt".into()];
     shots.push(("08-edit-error-remove", u, light, 1.0));
     shots.push(("09-main-150pct", sample(), dark, 1.5));
     let mut u = sample();
@@ -151,9 +158,11 @@ pub fn run(dir: &str) {
     shots.push(("13-settings-quit-hover-message", u, dark, 1.5));
     let mut u = sample();
     u.view = View::Form(Form { editing: Some("Smurf".into()), ..Default::default() });
+    u.field_text = ["Smurf".into(), "sample-alt".into()];
     shots.push(("15-edit-dark", u, dark, 1.0));
     let mut u = sample();
     u.view = View::Form(Form { editing: Some("Smurf".into()), ..Default::default() });
+    u.field_text = ["Smurf".into(), "sample-alt".into()];
     u.hover = Some(Act::Remove);
     shots.push(("16-edit-remove-hover-150pct", u, dark, 1.5));
     let mut u = sample();
@@ -209,7 +218,7 @@ pub fn run(dir: &str) {
     // "Daily" picked up and carried most of the way to third place: the rows below make room.
     let dragging = |mut u: Ui| {
         u.pressed = Some(Act::Grip(0));
-        u.drag = Some(Drag { from: 0, y: ROWS_TOP + 1.6 * ROW_PITCH + 16.0, grab: 16.0 });
+        u.drag = Some(Drag { from: 0, y: ROWS_TOP + 1.6 * u.row_pitch() + 16.0, grab: 16.0 });
         u
     };
     shots.push(("29-main-dragging", dragging(sample()), dark, 1.0));
@@ -221,6 +230,37 @@ pub fn run(dir: &str) {
     u.view = View::Settings;
     u.hover = Some(Act::ChooseDeceive);
     shots.push(("31-settings-deceive-not-chosen-hover", u, dark, 1.0));
+    let mut u = sample();
+    u.hover = Some(Act::Switch(1));
+    shots.push(("34-main-row-hover", u, dark, 1.0));
+    let mut u = sample();
+    u.menu = Some(Menu::Launch);
+    u.hover = Some(Act::Launch(2));
+    shots.push(("35-launch-menu", u, dark, 1.0));
+    let mut u = Ui::new();
+    u.appearance = 1;
+    u.menu = Some(Menu::Launch);
+    shots.push(("36-launch-menu-empty-light", u, light, 1.0));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.appearance = 1;
+    u.menu = Some(Menu::Theme);
+    u.hover = Some(Act::Appearance(2));
+    shots.push(("37-theme-menu-light", u, light, 1.0));
+    let mut u = sample();
+    u.keyboard = true;
+    u.focus = Some(Act::Switch(2));
+    shots.push(("38-focus-row", u, dark, 1.0));
+    let mut u = sample();
+    u.keyboard = true;
+    u.menu = Some(Menu::Launch);
+    u.focus = Some(Act::Launch(1));
+    shots.push(("39-focus-menu-item-150pct", u, dark, 1.5));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.keyboard = true;
+    u.focus = Some(Act::Accent(2));
+    shots.push(("40-focus-swatch", u, dark, 1.0));
     // The README's pair (docs/flyout.png, docs/settings.png): at 2x, so they stay sharp when the
     // README shows them at the same height.
     shots.push(("32-readme-main-200pct", sample(), dark, 2.0));

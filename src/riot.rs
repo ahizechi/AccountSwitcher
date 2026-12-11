@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::creds::wipe;
 use crate::{json, profile};
 
 /// Written by the Riot installer; `rc_default` is the client every product uses. Riot's records
@@ -160,4 +161,76 @@ pub fn client_path() -> Option<PathBuf> {
 /// The Riot Client folder, which every Riot Client process lives under.
 pub fn client_dir(exe: &Path) -> Option<PathBuf> {
     exe.parent().map(Path::to_path_buf)
+}
+
+/// The session the Riot Client saved for "Stay signed in" could not be removed.
+#[derive(Debug)]
+pub struct SavedSessionStuck;
+
+/// Removes the session the Riot Client saved for "Stay signed in", so its next start shows the
+/// sign-in screen instead of signing straight back in to the last account. Only call it while the
+/// client is closed: a running client keeps the session in memory and writes it back.
+///
+/// Client v144 (checked 11 Dec 2026) keeps it under `psl:` → `authorization:` in its private
+/// settings, and restores it on start even after being ended. Only that entry goes; the rest,
+/// such as the device id Riot uses to recognise this PC, is kept byte for byte. Ok(false) when
+/// there was no saved session (or no file); a file that is there but can't be read is stuck.
+pub fn forget_saved_session() -> Result<bool, SavedSessionStuck> {
+    let Some(path) = profile::riot_private_settings() else { return Ok(false) };
+    // The file holds sign-in tokens: both copies are wiped however this ends.
+    let mut text = match std::fs::read(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(SavedSessionStuck),
+    };
+    let kept = without_saved_session(&text);
+    wipe(&mut text);
+    let Some(mut kept) = kept else { return Ok(false) };
+    let written = replace_file(&path, &kept);
+    wipe(&mut kept);
+    written.map(|_| true).map_err(|_| SavedSessionStuck)
+}
+
+/// Writes `bytes` beside `path`, then moves them over it, so the client never finds half a file.
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".accountswitcher");
+    let temp = PathBuf::from(temp);
+    let done = std::fs::File::create(&temp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all()))
+        .and_then(|_| std::fs::rename(&temp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    done
+}
+
+/// `yaml` without `psl:` → `authorization:` (and without `psl:` itself if nothing else is left
+/// under it), or None when there is no such entry. The client writes block-style YAML: a key at
+/// column 0, its children indented below it.
+fn without_saved_session(yaml: &[u8]) -> Option<Vec<u8>> {
+    // A byte-order mark, if any, is kept but not read as part of the first key.
+    let bom = if yaml.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 };
+    let lines: Vec<&[u8]> = yaml[bom..].split_inclusive(|b| *b == b'\n').collect();
+    let blank = |l: &[u8]| l.iter().all(u8::is_ascii_whitespace);
+    let indent = |l: &[u8]| l.iter().take_while(|b| **b == b' ').count();
+    let key = |l: &[u8], name: &[u8]| {
+        let t = l.trim_ascii();
+        t.strip_prefix(name).is_some_and(|rest| rest.first() == Some(&b':'))
+    };
+    let psl = lines.iter().position(|l| indent(l) == 0 && key(l, b"psl"))?;
+    let end = (psl + 1..lines.len()).find(|&i| !blank(lines[i]) && indent(lines[i]) == 0).unwrap_or(lines.len());
+    let child = (psl + 1..end).find(|&i| !blank(lines[i])).map(|i| indent(lines[i]))?;
+    let auth = (psl + 1..end).find(|&i| indent(lines[i]) == child && key(lines[i], b"authorization"))?;
+    let auth_end = (auth + 1..end).find(|&i| !blank(lines[i]) && indent(lines[i]) <= child).unwrap_or(end);
+    let others = (psl + 1..end).any(|i| !(auth..auth_end).contains(&i) && !blank(lines[i]));
+    let gone = if others { auth..auth_end } else { psl..end };
+    // Sized once, so no partial copy of the file is left behind unwiped by a reallocation.
+    let mut kept = Vec::with_capacity(yaml.len());
+    kept.extend_from_slice(&yaml[..bom]);
+    for (_, l) in lines.iter().enumerate().filter(|(i, _)| !gone.contains(i)) {
+        kept.extend_from_slice(l);
+    }
+    Some(kept)
 }

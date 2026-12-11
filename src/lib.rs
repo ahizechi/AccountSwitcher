@@ -6,11 +6,14 @@
 pub mod accounts;
 pub mod creds;
 pub mod deceive;
+pub mod fileversion;
+pub mod http;
 pub mod install;
 pub mod json;
 pub mod prefs;
 pub mod procs;
 pub mod profile;
+pub mod rank;
 pub mod riot;
 pub mod signin;
 pub mod switch;

@@ -68,7 +68,7 @@ impl Process {
     }
 
     /// Waits up to `timeout` for it to exit. True once it has.
-    fn wait(&self, timeout: Duration) -> bool {
+    pub fn wait(&self, timeout: Duration) -> bool {
         let Some(h) = self.handle else { return false };
         unsafe { WaitForSingleObject(h, timeout.as_millis().min(u32::MAX as u128) as u32) == WAIT_OBJECT_0 }
     }
@@ -94,6 +94,17 @@ fn image_of(h: HANDLE) -> Option<PathBuf> {
     let mut len = buf.len() as u32;
     unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+}
+
+/// The running process `pid`, opened, if Windows lets this app see it.
+pub fn by_pid(pid: u32) -> Option<Process> {
+    if pid <= 4 {
+        return None;
+    }
+    let handle = open(pid)?;
+    let image = image_of(handle);
+    let name = image.as_ref().and_then(|i| i.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Some(Process { pid, name, image, handle: Some(handle) })
 }
 
 /// Every running process whose executable name `wanted` accepts, opened, in one pass over one

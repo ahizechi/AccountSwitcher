@@ -15,21 +15,18 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Networking::WinHttp::*;
+use windows::core::HSTRING;
 use windows::Win32::Security::Cryptography::{
     BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptHash, BCryptImportKeyPair, BCryptOpenAlgorithmProvider,
     BCryptVerifySignature, BCRYPT_ALG_HANDLE, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALGORITHM, BCRYPT_FLAGS,
     BCRYPT_KEY_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALG_HANDLE,
 };
-use windows::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, MoveFileExW, VerQueryValueW, MOVEFILE_REPLACE_EXISTING,
-    MOVEFILE_WRITE_THROUGH, VS_FIXEDFILEINFO,
-};
+use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
 
-use crate::{json, profile};
+use crate::fileversion::VersionInfo;
+use crate::{http, json, profile};
 
 pub const REPOSITORY: &str = "ahizechi/AccountSwitcher";
 /// Public keys allowed to sign releases: BCRYPT_ECCPUBLIC_BLOBs (P-256), base64. The private key
@@ -213,35 +210,6 @@ fn split_url(url: &str) -> Option<(&str, &str)> {
     Some((host, &url[prefix.len() - 1..]))
 }
 
-struct Handle(*mut core::ffi::c_void);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = WinHttpCloseHandle(self.0);
-            }
-        }
-    }
-}
-
-fn header(req: &Handle, kind: u32) -> Option<String> {
-    let mut buf = [0u16; 2048];
-    let mut len = (buf.len() * 2) as u32;
-    unsafe {
-        WinHttpQueryHeaders(
-            req.0,
-            kind,
-            PCWSTR::null(),
-            Some(buf.as_mut_ptr() as *mut _),
-            &mut len,
-            std::ptr::null_mut(),
-        )
-    }
-    .ok()?;
-    Some(String::from_utf16_lossy(&buf[..len as usize / 2]))
-}
-
 enum Got {
     Body(Vec<u8>),
     Status(u32),
@@ -253,88 +221,28 @@ enum Got {
 /// checked against the allowed hosts.
 fn https_get(url: &str, limit: u64, accept_json: bool, follow: bool) -> Result<Got, String> {
     let offline = || "Couldn't reach GitHub. Check your internet connection and try again.".to_string();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let agent = HSTRING::from(format!("AccountSwitcher/{}", Version::current()));
-    let session =
-        Handle(unsafe { WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0) });
-    if session.0.is_null() {
-        return Err(offline());
-    }
-    unsafe { WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 15_000) }.map_err(|_| offline())?;
+    let agent = format!("AccountSwitcher/{}", Version::current());
+    let session = http::Session::new(&agent, true).map_err(|_| offline())?;
+    let headers =
+        if accept_json { "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n" } else { "" };
     let mut url = url.to_string();
     for _ in 0..=5 {
         let (host, path) = split_url(&url).ok_or("The update address isn't one AccountSwitcher trusts.")?;
-        let conn = Handle(unsafe { WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0) });
-        if conn.0.is_null() {
-            return Err(offline());
-        }
-        let req = Handle(unsafe {
-            WinHttpOpenRequest(
-                conn.0,
-                &HSTRING::from("GET"),
-                &HSTRING::from(path),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
-            )
-        });
-        if req.0.is_null() {
-            return Err(offline());
-        }
-        let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_le_bytes();
-        unsafe { WinHttpSetOption(Some(req.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&never)) }
-            .map_err(|_| offline())?;
-        let headers: Vec<u16> = if accept_json {
-            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n".encode_utf16().collect()
-        } else {
-            Vec::new()
-        };
-        unsafe {
-            WinHttpSendRequest(req.0, (!headers.is_empty()).then_some(&headers[..]), None, 0, 0, 0)
-                .and_then(|_| WinHttpReceiveResponse(req.0, std::ptr::null_mut()))
-        }
-        .map_err(|_| offline())?;
-        let mut status = 0u32;
-        let mut len = 4u32;
-        unsafe {
-            WinHttpQueryHeaders(
-                req.0,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut status as *mut u32 as *mut _),
-                &mut len,
-                std::ptr::null_mut(),
-            )
-        }
-        .map_err(|_| offline())?;
-        match status {
+        let request = http::Request { host, port: 443, path, headers, tls: http::Tls::Checked, limit };
+        let got = session.get(&request).map_err(|e| match e {
+            http::Error::Offline => offline(),
+            http::Error::TooBig => "GitHub sent more than expected, so the update was stopped.".to_string(),
+            http::Error::TooSlow => "The download took too long. Try again later.".to_string(),
+        })?;
+        match got.status {
             301 | 302 | 303 | 307 | 308 => {
-                url = header(&req, WINHTTP_QUERY_LOCATION).ok_or_else(offline)?;
+                url = got.location.ok_or_else(offline)?;
                 if !follow {
                     return Ok(Got::Redirect(url));
                 }
-                continue;
             }
-            200 => {}
+            200 => return Ok(Got::Body(got.body)),
             other => return Ok(Got::Status(other)),
-        }
-        let mut body = Vec::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            if Instant::now() > deadline {
-                return Err("The download took too long. Try again later.".into());
-            }
-            let mut read = 0u32;
-            unsafe { WinHttpReadData(req.0, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut read) }
-                .map_err(|_| offline())?;
-            if read == 0 {
-                return Ok(Got::Body(body));
-            }
-            if body.len() as u64 + read as u64 > limit {
-                return Err("GitHub sent more than expected, so the update was stopped.".into());
-            }
-            body.extend_from_slice(&buf[..read as usize]);
         }
     }
     Err("GitHub redirected too many times. Try again later.".into())
@@ -459,24 +367,8 @@ pub fn download_release(version: Version) -> Result<Vec<u8>, String> {
 
 /// The file version in an executable's version resource.
 pub fn file_version(path: &Path) -> Option<Version> {
-    let path = HSTRING::from(path.as_os_str());
-    unsafe {
-        let size = GetFileVersionInfoSizeW(&path, None);
-        if size == 0 || size > 1024 * 1024 {
-            return None;
-        }
-        let mut data = vec![0u8; size as usize];
-        GetFileVersionInfoW(&path, None, size, data.as_mut_ptr() as *mut _).ok()?;
-        let mut info: *mut VS_FIXEDFILEINFO = std::ptr::null_mut();
-        let mut len = 0u32;
-        let found =
-            VerQueryValueW(data.as_ptr() as *const _, &HSTRING::from("\\"), &mut info as *mut _ as *mut _, &mut len);
-        if !found.as_bool() || info.is_null() || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>() {
-            return None;
-        }
-        let i = &*info;
-        Some(Version((i.dwFileVersionMS >> 16) as u16, i.dwFileVersionMS as u16, (i.dwFileVersionLS >> 16) as u16))
-    }
+    let (major, minor, build) = VersionInfo::read(path)?.file_version()?;
+    Some(Version(major, minor, build))
 }
 
 fn rename(from: &Path, to: &Path) -> bool {

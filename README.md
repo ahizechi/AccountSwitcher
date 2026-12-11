@@ -2,15 +2,15 @@
 
 **Switch between your Riot accounts in one click.**
 
-[![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fahizechi%2FAccountSwitcher%2Fbadges%2Fdownloads.json)](https://github.com/ahizechi/AccountSwitcher/releases)
+[![Downloads](https://raw.githubusercontent.com/ahizechi/AccountSwitcher/badges/downloads.svg)](https://github.com/ahizechi/AccountSwitcher/releases)
 
 Save your Riot accounts once, then pick one from the taskbar. AccountSwitcher closes the game, reopens the Riot
 Client and signs you in, so you don't have to type a username and password again. It can also start VALORANT,
 League of Legends or Teamfight Tactics for you once you're in.
 
 <p>
-  <img src="docs/flyout.png" height="376" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked, each with an edit pencil and a drag handle; Add account, Deceive (a tick box), Settings, and a choice of what opens after sign-in: Client, VAL, LOL or TFT">
-  <img src="docs/settings.png" height="376" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
+  <img src="docs/flyout.png" width="280" alt="The AccountSwitcher panel: a list of saved accounts with the last used one marked by a green dot, each with its username, RR and VALORANT rank icon; Add account; and along the foot Deceive (a tick box), what opens after sign-in (VALORANT) and Settings">
+  <img src="docs/settings.png" width="280" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
 </p>
 
 ## Download
@@ -30,13 +30,17 @@ the clock.
 
 - **Add an account:** click **Add account**, give it a nickname you'll recognise (like "Main" or "Smurf"), then
   enter its Riot username and password.
-- **Switch:** click an account. AccountSwitcher signs you in to it. The green dot shows the account you used last.
-- **Open a game straight away:** at the bottom, pick **VAL**, **LOL** or **TFT** before you click an account.
-  Pick **Client** to stop at the Riot Client.
-- **Change or remove an account:** click the pencil next to it.
-- **Reorder accounts:** drag an account by the dotted handle at the end of its row. With the keyboard, move to an
+- **Switch:** click an account. AccountSwitcher signs you in to it, first signing the Riot Client out of any account
+  it kept signed in ("Stay signed in"). The green dot shows the account you used last.
+- **Ranks:** each account shows its VALORANT rank icon and RR once you've signed in to it through
+  AccountSwitcher. Ranks are read while you're signed in to the Riot Client and refresh when you open AccountSwitcher.
+- **Open a game straight away:** at the bottom, click the game button (it shows **Riot Client** at first) and pick
+  **VALORANT**, **League of Legends** or **Teamfight Tactics** before you click an account. Pick **Riot Client** to
+  stop at the Riot Client.
+- **Change or remove an account:** point at it and click the pencil that takes the rank's place.
+- **Reorder accounts:** point at an account and drag it by the dotted handle at the end of its row. With the keyboard, move to an
   account and press **Alt+Up** or **Alt+Down**. The order is kept.
-- **Settings:** choose a light or dark look and a colour, then tick or untick:
+- **Settings** (the sliders button at the bottom): choose a light or dark look and a colour, then tick or untick:
   - **Usernames:** show each account's Riot username. Untick it to hide them, which is handy when streaming.
   - **Ask to close games:** ask before closing a running game. Unticked, switching closes it straight away.
   - **Startup:** start AccountSwitcher with Windows.
@@ -66,6 +70,10 @@ background. To get the newest version any time, open **Settings** and click the 
 Your passwords are kept by Windows on your PC, and AccountSwitcher only ever enters them into the Riot Client. It
 doesn't collect anything about you.
 
+To show ranks, AccountSwitcher asks the Riot Client on your PC who is signed in, then asks Riot's VALORANT servers
+for your saved accounts' ranks, the same way the game does. Riot doesn't document this for other apps. The ranks
+stay on your PC.
+
 ## Uninstall
 
 1. Open AccountSwitcher, go to **Settings**, untick **Startup**, then click **Quit**.
@@ -86,7 +94,9 @@ Developers: see [building from source](docs/building.md).
 ## Licence
 
 AccountSwitcher is free and open source under the [MIT licence](LICENSE). It uses the [Geist](https://vercel.com/font)
-font under the [SIL Open Font License](assets/Geist-OFL.txt).
+font under the [SIL Open Font License](assets/Geist-OFL.txt). The VALORANT rank icons in
+[assets/ranks](assets/ranks) belong to Riot Games and aren't covered by the MIT licence.
 
-AccountSwitcher isn't made or endorsed by Riot Games. Riot Games, VALORANT, League of Legends and Teamfight Tactics are
-trademarks of Riot Games, Inc.
+AccountSwitcher isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone
+officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are
+trademarks or registered trademarks of Riot Games, Inc.

@@ -7,10 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
-
-use crate::{profile, update};
+use crate::{procs, profile, update};
 
 pub const EXE_NAME: &str = "accountswitcher.exe";
 
@@ -69,10 +66,5 @@ pub fn clean_up() {
 
 /// Waits up to `timeout` for process `pid` to exit. True once it has (or it can't be opened).
 pub fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
-    unsafe {
-        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return true };
-        let done = WaitForSingleObject(h, timeout.as_millis() as u32) == WAIT_OBJECT_0;
-        let _ = CloseHandle(h);
-        done
-    }
+    procs::by_pid(pid).is_none_or(|p| p.wait(timeout))
 }

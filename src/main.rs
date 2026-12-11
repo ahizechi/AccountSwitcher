@@ -27,11 +27,12 @@ mod updating;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use accountswitcher::creds::Store;
-use accountswitcher::{accounts, deceive, install, prefs, profile, riot, switch, update};
+use accountswitcher::{accounts, deceive, install, prefs, procs, profile, rank, switch, update};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
@@ -39,21 +40,18 @@ use windows::Win32::Graphics::Gdi::{SetBkColor, SetTextColor, ValidateRect, HDC,
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
-use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-};
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
-    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
-    VK_UP,
+    GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{NIN_BALLOONUSERCLICK, NIN_SELECT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use gfx::{Gfx, Theme};
-use panel::{Act, Ui, Updates, View, ACCENTS, APPEARANCES};
+use panel::{Act, Menu, Ui, Updates, View, ACCENTS, APPEARANCES};
 use tray::{NIN_KEYSELECT, WM_TRAY};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -84,7 +82,24 @@ enum Done {
     Update(Result<updating::Found, String>),
     /// A chosen Deceive was checked and copied, or why not.
     Deceive(Result<deceive::Chosen, String>),
+    Ranks(Ranked),
 }
+
+/// What a look at the Riot Client for ranks found.
+struct Ranked {
+    /// The account a switch just signed in to, whose player id this look may learn.
+    bind: Option<String>,
+    /// `SWITCHES` when the look began: a later switch means the client may hold someone else.
+    switch: u64,
+    reading: Option<rank::Reading>,
+}
+
+/// Counts switches started, so a look for ranks begun after one can tell another has begun since.
+static SWITCHES: AtomicU64 = AtomicU64::new(0);
+/// After a switch, how long to wait for the player to finish signing in (CAPTCHA, 2FA).
+const RANK_WAIT: Duration = Duration::from_secs(3 * 60);
+/// The least time between looks for ranks when the flyout opens.
+const RANK_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// Results from worker threads, waiting for the main window. The window message only says to look
 /// here: it carries nothing, so a message posted by another program can't hand the app a pointer.
@@ -211,6 +226,12 @@ pub struct App {
     update_asked: bool,
     /// The version swapped in on disk, waiting to restart into.
     updated_to: Option<update::Version>,
+    /// The user asked for that update: restart as soon as no work is running, back into the panel.
+    restart_asked: bool,
+    /// Looks for ranks running on worker threads.
+    reading_ranks: u32,
+    /// When the last look for ranks began.
+    ranks_read_at: Option<Instant>,
     /// The Open dialog for choosing Deceive is up.
     picking: bool,
     /// The app itself asked for that dialog and it hasn't opened yet.
@@ -225,6 +246,9 @@ pub struct App {
     grow_up: bool,
     alpha: f32,
     page_was_moving: bool,
+    /// When a click last opened a page or armed Remove: until a double-click's time has passed,
+    /// a press is the same double-click's second half and isn't meant for what it opened.
+    clicked_open_at: Option<Instant>,
     /// The last paint waited for the screen to refresh and asked for the next frame.
     paced: bool,
     effects: Vec<Fx>,
@@ -272,6 +296,7 @@ fn start_switch(app: &mut App, nickname: String) {
         return;
     }
     app.ui.busy = Some(nickname.clone());
+    SWITCHES.fetch_add(1, Ordering::SeqCst);
     flyout::hide(app);
     tray::set_tip(app);
     let main = app.main.0 as usize;
@@ -341,8 +366,7 @@ fn move_account(app: &mut App, from: usize, to: usize, dropped_at: Option<f32>) 
     if from != to {
         let account = app.ui.accounts.remove(from);
         app.ui.accounts.insert(to, account);
-        let order = accounts::order_text(app.ui.accounts.iter().map(|a| a.nickname.as_str()));
-        prefs::set_string(prefs::ACCOUNT_ORDER, &order);
+        accounts::reorder(app.ui.accounts.iter().map(|a| a.nickname.as_str()));
         app.ui.focus = match app.ui.focus {
             Some(Act::Switch(i)) if i == from => Some(Act::Switch(to)),
             Some(Act::Edit(i)) if i == from => Some(Act::Edit(to)),
@@ -366,6 +390,7 @@ fn on_deceive_checked(app: &mut App, result: Result<deceive::Chosen, String>) {
             prefs::set_string(prefs::DECEIVE_PATH, &path);
             prefs::set_string(prefs::DECEIVE_SHA256, &chosen.sha256);
             prefs::set_bool(prefs::USE_DECEIVE, true);
+            app.ui.deceive_version = deceive::version(&chosen.exe);
             app.ui.deceive_path = Some(path);
             app.ui.deceive_sha256 = Some(chosen.sha256);
             app.ui.deceive = true;
@@ -383,11 +408,14 @@ fn on_switched(app: &mut App, done: Switched) {
     app.ui.busy = None;
     match done.result {
         Ok(()) => {
-            prefs::set_string(prefs::LAST_ACCOUNT, &done.nickname);
+            // An earlier switch's failure, kept for when the panel opens, is over.
+            app.pending_error = None;
+            accounts::set_last(&done.nickname);
+            read_ranks(app, Some(done.nickname.clone()));
             app.ui.last = Some(done.nickname);
         }
         Err(e) => {
-            tray::balloon(app, &format!("Couldn't sign in to {}", done.nickname), &e, true);
+            tray::warn(app, &format!("Couldn't sign in to {}", done.nickname), &e);
             if flyout::open(app) && app.ui.view == View::Main {
                 app.ui.error = Some(e);
                 app.ui.scroll = f32::INFINITY;
@@ -400,12 +428,54 @@ fn on_switched(app: &mut App, done: Switched) {
     flyout::refresh(app);
 }
 
+/// Looks for ranks on a worker thread: after a switch to `bind`, waiting for its sign-in to finish
+/// so its player id can be learned; otherwise only if someone is signed in now.
+fn read_ranks(app: &mut App, bind: Option<String>) {
+    let (saved, _) = accounts::list(&app.store);
+    let username =
+        bind.as_ref().and_then(|b| saved.iter().find(|a| accounts::same(&a.nickname, b))).map(|a| a.username.clone());
+    let known: Vec<(String, String)> = saved.into_iter().filter_map(|a| a.record).map(|r| (r.puuid, r.shard)).collect();
+    let wait = if bind.is_some() { RANK_WAIT } else { Duration::ZERO };
+    let switch = SWITCHES.load(Ordering::SeqCst);
+    app.reading_ranks += 1;
+    app.ranks_read_at = Some(Instant::now());
+    let main = app.main.0 as usize;
+    std::thread::spawn(move || {
+        let reading = rank::read(&known, username.as_deref(), wait, || SWITCHES.load(Ordering::SeqCst) == switch);
+        deliver(main, Done::Ranks(Ranked { bind, switch, reading }));
+    });
+}
+
+/// When the flyout opens: looks for fresh ranks if any account's player id is known, the Riot
+/// Client is running, and the last look was a while ago.
+pub fn refresh_ranks(app: &mut App) {
+    let due = app.ranks_read_at.is_none_or(|t| t.elapsed() >= RANK_EVERY);
+    if app.reading_ranks == 0
+        && app.ui.busy.is_none()
+        && due
+        && app.ui.accounts.iter().any(|a| a.known)
+        && rank::client_running()
+    {
+        read_ranks(app, None);
+    }
+}
+
+/// A look for ranks ended. What it found is kept; the signed-in player's id goes to the account
+/// just switched to only while no other switch has begun since.
+fn on_ranks(app: &mut App, done: Ranked) {
+    app.reading_ranks = app.reading_ranks.saturating_sub(1);
+    let Some(reading) = done.reading else { return };
+    let current = done.switch == SWITCHES.load(Ordering::SeqCst) && app.ui.busy.is_none();
+    accounts::keep_ranks(&app.store, &reading, done.bind.as_deref().filter(|_| current));
+    if flyout::open(app) {
+        flyout::load(app);
+        flyout::refresh(app);
+    }
+}
+
 /// Goes back to the account list from Settings or the confirm view.
 fn back_to_main(app: &mut App) {
-    app.ui.view = View::Main;
-    app.ui.error = None;
-    app.ui.scroll = 0.0;
-    app.ui.focus = app.ui.keyboard.then_some(Act::Settings);
+    flyout::go(app, View::Main, app.ui.keyboard.then_some(Act::Settings));
     flyout::refresh(app);
 }
 
@@ -417,6 +487,13 @@ fn quit(app: &mut App) {
 }
 
 fn act(app: &mut App, a: Act) {
+    // An open menu closes once anything is chosen, in it or elsewhere; from the keyboard, focus
+    // goes back to the button that opened it.
+    if let Some(m) = app.ui.menu.take_if(|m| a != m.opener()) {
+        if m.has_item(a) && app.ui.keyboard {
+            app.ui.focus = Some(m.opener());
+        }
+    }
     if !matches!(a, Act::Remove) {
         if let Some(f) = app.ui.form_mut() {
             f.remove_armed = false;
@@ -432,9 +509,11 @@ fn act(app: &mut App, a: Act) {
                 let running = switch::running_games();
                 if !running.is_empty() {
                     let (games, count) = (switch::names(&running), running.len());
-                    app.ui.view = View::Confirm { nickname: name, games, count };
-                    app.ui.error = None;
-                    app.ui.focus = app.ui.keyboard.then_some(Act::Confirm);
+                    flyout::go(
+                        app,
+                        View::Confirm { nickname: name, games, count },
+                        app.ui.keyboard.then_some(Act::Confirm),
+                    );
                     flyout::refresh(app);
                     return;
                 }
@@ -454,21 +533,33 @@ fn act(app: &mut App, a: Act) {
         },
         Act::Add => form::open(app, None),
         Act::Edit(i) => {
-            if let Some(name) = app.ui.accounts.get(i).map(|a| a.nickname.clone()) {
+            let name = app.ui.accounts.get(i).map(|a| a.nickname.clone());
+            if let Some(name) = name.filter(|n| app.ui.busy.as_ref() != Some(n)) {
                 form::open(app, Some(name));
             }
         }
+        Act::LaunchMenu | Act::ThemeMenu => {
+            let m = if a == Act::LaunchMenu { Menu::Launch } else { Menu::Theme };
+            if app.ui.menu.take().is_none() {
+                app.ui.menu = Some(m);
+                // From the keyboard, focus starts on the item chosen now.
+                if app.ui.keyboard {
+                    app.ui.focus = Some(match m {
+                        Menu::Launch => panel::launch_item(app.ui.launch.as_deref()),
+                        Menu::Theme => Act::Appearance(app.ui.appearance),
+                    });
+                }
+            }
+            flyout::refresh(app);
+        }
         Act::Launch(i) => {
-            let id = i.checked_sub(1).and_then(|g| riot::LAUNCH_TARGETS.get(g)).map(|g| g.2.to_string());
+            let id = panel::launch_choice(i).map(str::to_string);
             prefs::set_string(prefs::LAUNCH, id.as_deref().unwrap_or(""));
             app.ui.launch = id;
             flyout::refresh(app);
         }
         Act::Settings => {
-            app.ui.view = View::Settings;
-            app.ui.error = None;
-            app.ui.scroll = 0.0;
-            app.ui.focus = app.ui.keyboard.then_some(Act::Back);
+            flyout::go(app, View::Settings, app.ui.keyboard.then_some(Act::Back));
             flyout::refresh(app);
         }
         Act::Appearance(i) if i < APPEARANCES.len() => {
@@ -517,7 +608,7 @@ fn act(app: &mut App, a: Act) {
             }
             flyout::refresh(app);
         }
-        Act::Quit => quit(app),
+        Act::Quit if app.ui.busy.is_none() => quit(app),
         Act::Save => form::save(app),
         Act::Remove => form::remove(app),
         Act::Field(_) => {
@@ -525,6 +616,8 @@ fn act(app: &mut App, a: Act) {
             form::sync_focus(app);
         }
         Act::CheckUpdates => updating::start(app, true),
+        // Quit waits for a running switch.
+        Act::Quit => {}
     }
 }
 
@@ -568,6 +661,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         Some(Done::Switched(done)) => with(|a| on_switched(a, done)),
                         Some(Done::Update(done)) => with(|a| updating::on_done(a, done)),
                         Some(Done::Deceive(done)) => with(|a| on_deceive_checked(a, done)),
+                        Some(Done::Ranks(done)) => with(|a| on_ranks(a, done)),
                         None => break,
                     };
                 }
@@ -705,7 +799,7 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     if let Some(Act::Grip(i)) = a.ui.pressed {
                         let movable = a.ui.view == View::Main && a.ui.busy.is_none() && a.ui.accounts.len() > 1;
                         if movable && (at - a.ui.press_y).abs() >= DRAG_START {
-                            let top = panel::ROWS_TOP + i as f32 * panel::ROW_PITCH;
+                            let top = panel::ROWS_TOP + i as f32 * a.ui.row_pitch();
                             a.ui.drag = Some(panel::Drag { from: i, y: at, grab: a.ui.press_y - top });
                             a.ui.hover = None;
                             flyout::invalidate(hwnd);
@@ -752,11 +846,18 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     if !flyout::open(a) {
                         return;
                     }
+                    let double_click = Duration::from_millis(u64::from(GetDoubleClickTime()));
+                    if a.clicked_open_at.is_some_and(|t| t.elapsed() < double_click) {
+                        return;
+                    }
                     if let Some(h) = a.ui.hit(x, y) {
                         a.ui.pressed = Some(h);
                         a.ui.press_y = y + a.ui.scroll;
                         a.fx(Fx::Capture(hwnd));
                         flyout::invalidate(hwnd);
+                    } else if a.ui.menu.take().is_some() {
+                        // A click outside an open menu only closes it.
+                        flyout::refresh(a);
                     }
                 });
                 LRESULT(0)
@@ -785,7 +886,12 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         (Some(p), Some(h)) if p == h => {
                             a.ui.focus = Some(h);
                             a.ui.keyboard = false;
+                            let opened = |a: &App| (a.ui.view.page(), a.ui.form().is_some_and(|f| f.remove_armed));
+                            let before = opened(a);
                             act(a, h);
+                            if opened(a) != before {
+                                a.clicked_open_at = Some(Instant::now());
+                            }
                             if flyout::open(a) {
                                 flyout::redraw(a.panel);
                             }
@@ -810,6 +916,9 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 with(|a| {
                     if !flyout::open(a) {
                         return;
+                    }
+                    if a.ui.menu.take().is_some() {
+                        flyout::refresh(a);
                     }
                     a.ui.scroll_by(-delta as f32 / 120.0 * 48.0);
                     form::place_fields(a);
@@ -859,7 +968,9 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             WM_SYSKEYDOWN if wparam.0 == usize::from(VK_UP.0) || wparam.0 == usize::from(VK_DOWN.0) => {
                 let up = wparam.0 == usize::from(VK_UP.0);
                 with(|a| {
-                    if !flyout::open(a) || a.ui.view != View::Main || a.ui.drag.is_some() {
+                    // Like dragging, not while a switch runs.
+                    let blocked = a.ui.drag.is_some() || a.ui.busy.is_some() || a.ui.menu.is_some();
+                    if !flyout::open(a) || a.ui.view != View::Main || blocked {
                         return;
                     }
                     if let Some(Act::Switch(i) | Act::Edit(i) | Act::Grip(i)) = a.ui.focus {
@@ -888,6 +999,15 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
 /// Enter and Space press.
 fn panel_key(app: &mut App, key: u16, shift: bool, repeated: bool) {
     match key {
+        // Escape closes an open menu first.
+        k if k == VK_ESCAPE.0 && app.ui.menu.is_some() => {
+            if let Some(m) = app.ui.menu.take() {
+                if app.ui.keyboard {
+                    app.ui.focus = Some(m.opener());
+                }
+            }
+            flyout::refresh(app);
+        }
         k if k == VK_ESCAPE.0 => match app.ui.view {
             View::Main => {
                 flyout::hide(app);
@@ -972,19 +1092,14 @@ fn running_copy() -> Option<HWND> {
 /// Asks the running copy at `exe` (if that is what runs) to quit, and waits for it to go.
 fn stop_running_copy(exe: &Path) {
     let Some(h) = running_copy() else { return };
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let image = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len)
-            .map(|_| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])));
-        if image.is_ok_and(|i| i.as_os_str().eq_ignore_ascii_case(exe.as_os_str())) {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    let Some(copy) = procs::by_pid(pid) else { return };
+    if copy.image.as_ref().is_some_and(|i| i.as_os_str().eq_ignore_ascii_case(exe.as_os_str())) {
+        unsafe {
             let _ = PostMessageW(Some(h), WM_QUIT_APP, WPARAM(0), LPARAM(0));
-            WaitForSingleObject(p, 10_000);
         }
-        let _ = CloseHandle(p);
+        copy.wait(Duration::from_secs(10));
     }
 }
 
@@ -1146,6 +1261,9 @@ fn main() {
             updating: false,
             update_asked: false,
             updated_to: None,
+            restart_asked: false,
+            reading_ranks: 0,
+            ranks_read_at: None,
             picking: false,
             pick_asked: false,
             pick_from_settings: false,
@@ -1154,6 +1272,7 @@ fn main() {
             grow_up: true,
             alpha: 1.0,
             page_was_moving: false,
+            clicked_open_at: None,
             paced: false,
             effects: Vec::new(),
         };

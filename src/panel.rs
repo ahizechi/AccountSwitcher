@@ -3,35 +3,47 @@
 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
+use accountswitcher::rank::Rank;
 use accountswitcher::riot::LAUNCH_TARGETS;
 
 use crate::gfx::{rect, Align, Font, Gfx, Paint, Rgb, Theme};
 
-pub const WIDTH: f32 = 320.0;
+pub const WIDTH: f32 = 280.0;
 /// Height of a text box in the add/edit form.
-pub const FIELD_H: f32 = 34.0;
-/// The main view's list rows run nearly edge to edge.
+pub const FIELD_H: f32 = 36.0;
+/// The list's rows run nearly edge to edge.
 const LIST_X: f32 = 6.0;
 const LIST_W: f32 = WIDTH - 2.0 * LIST_X;
-/// Where text and controls start inside the list's rows, and where they end on the right.
-const EDGE: f32 = LIST_X + 8.0;
-/// The strip along the foot of every view.
-const FOOT_H: f32 = 44.0;
-/// Buttons in a footer strip: their top inside it, their height, and where the last one ends.
+/// Where labels start (and right-hand controls end) in the rows.
+const EDGE: f32 = 14.0;
+/// The centre of the rows' leading column (the dot, the plus, a check box, a mark), and where
+/// their text starts after it.
+const LEAD_X: f32 = 22.0;
+const TEXT_X: f32 = 40.0;
+/// The strip along the foot of every view, and its buttons' top and height.
+const FOOT_H: f32 = 48.0;
 const FOOT_BTN_Y: f32 = 8.0;
-const FOOT_BTN_H: f32 = 28.0;
-const FOOT_RIGHT: f32 = WIDTH - EDGE;
+const FOOT_BTN_H: f32 = 32.0;
+/// A rank's icon in an account row.
+const RANK_ICON: f32 = 18.0;
+/// A row of Settings.
+const SET_ROW_H: f32 = 40.0;
+/// An item of a menu.
+const MENU_ITEM_H: f32 = 32.0;
 
-/// How a footer button looks. All of them follow the game choices: 12 px text, quiet until
-/// hovered, and one raised pill for what matters most.
+/// How a footer button looks.
 #[derive(Clone, Copy, PartialEq)]
 enum Btn {
-    /// The raised pill, like the chosen game: the one thing the view is for.
-    Primary,
-    /// Muted text, a raised wash on hover.
+    /// Raised: the one thing the view is for.
+    Raised,
+    /// Raised, turning red under the pointer: it closes the player's game.
+    Danger,
+    /// Muted text, a wash under the pointer.
     Quiet,
-    /// Like Quiet, but red on hover, and red throughout once armed (true).
-    Danger(bool),
+    /// Like Quiet, but red under the pointer, and red throughout once armed (true).
+    Remove(bool),
+    /// Greyed out and inert.
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +80,10 @@ pub enum Act {
     Field(usize),
     /// The version in Settings' footer: checks for an update now (and installs it).
     CheckUpdates,
+    /// Opens or closes the menu of what to open after sign-in.
+    LaunchMenu,
+    /// Opens or closes the theme menu (Settings).
+    ThemeMenu,
 }
 
 impl Act {
@@ -95,6 +111,8 @@ impl Act {
             Act::CheckUpdates => 12,
             Act::Deceive => 13,
             Act::ChooseDeceive => 14,
+            Act::LaunchMenu => 15,
+            Act::ThemeMenu => 16,
         }
     }
 }
@@ -112,6 +130,29 @@ pub enum View {
         count: usize,
     },
     Form(Form),
+}
+
+/// A menu open over the panel. Only its items (and the button that opened it) take the pointer
+/// and the keyboard until it closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Launch,
+    Theme,
+}
+
+impl Menu {
+    /// The button that opens and closes it.
+    pub fn opener(self) -> Act {
+        match self {
+            Menu::Launch => Act::LaunchMenu,
+            Menu::Theme => Act::ThemeMenu,
+        }
+    }
+
+    /// `a` is one of its items.
+    pub fn has_item(self, a: Act) -> bool {
+        matches!((self, a), (Menu::Launch, Act::Launch(_)) | (Menu::Theme, Act::Appearance(_)))
+    }
 }
 
 /// Which kind of view, for transitions between them.
@@ -146,10 +187,14 @@ pub struct Form {
 
 /// The form's text boxes. Editing, the third is a new password (left empty, the saved one stays).
 pub const FIELD_NAMES: [&str; 3] = ["Nickname", "Riot username", "Password"];
+/// The password's place in `FIELD_NAMES`.
+const PASSWORD_FIELD: usize = 2;
+/// What the empty password box shows while editing: a password is saved and stays unless replaced.
+const SAVED_PASSWORD: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
 
 /// A text box's label (and spoken name) in the form.
 pub fn field_name(i: usize, editing: bool) -> &'static str {
-    if i == 2 && editing {
+    if i == PASSWORD_FIELD && editing {
         "New password"
     } else {
         FIELD_NAMES[i]
@@ -161,6 +206,10 @@ pub fn field_name(i: usize, editing: bool) -> &'static str {
 pub struct Account {
     pub nickname: String,
     pub username: String,
+    /// Its player id is known, so its rank can be read.
+    pub known: bool,
+    /// Its rank when last read.
+    pub rank: Option<Rank>,
 }
 
 /// The updater as Settings shows it.
@@ -320,11 +369,15 @@ pub enum ControlKind {
     Toggle(bool),
     /// A text box of the form (the native box itself takes the typing).
     Field,
+    /// A button that opens a menu; true while it is open.
+    Menu(bool),
 }
 
 #[derive(Clone)]
 pub struct Control {
     pub area: D2D_RECT_F,
+    /// Its corners' radius, for the focus ring.
+    pub radius: f32,
     pub action: Act,
     pub name: String,
     pub value: Option<String>,
@@ -349,6 +402,8 @@ pub struct Ui {
     pub deceive_path: Option<String>,
     /// That copy's SHA-256, lower-case hex.
     pub deceive_sha256: Option<String>,
+    /// That copy's version ("1.18.0"), when its version information gives one.
+    pub deceive_version: Option<String>,
     /// A chosen Deceive is being checked with GitHub.
     pub deceive_checking: bool,
     /// An account row being dragged, once the pointer has moved far enough with the button down.
@@ -368,6 +423,8 @@ pub struct Ui {
     /// changes or the flyout closes.
     pub error: Option<String>,
     pub hover: Option<Act>,
+    /// The menu open over the panel.
+    pub menu: Option<Menu>,
     /// The control the mouse button went down on; it acts only if released over it too.
     pub pressed: Option<Act>,
     pub motion: Motion,
@@ -390,6 +447,24 @@ pub struct Ui {
 }
 
 impl Ui {
+    /// An account row's height: two lines when any row has a second (a username, RR or
+    /// "Signing in…"), so every row has the same height.
+    pub fn row_h(&self) -> f32 {
+        let second = self.show_usernames
+            || self.busy.is_some()
+            || self.accounts.iter().any(|a| a.rank.and_then(|r| r.rr_label()).is_some());
+        if second {
+            50.0
+        } else {
+            36.0
+        }
+    }
+
+    /// The distance from one account row to the next.
+    pub fn row_pitch(&self) -> f32 {
+        self.row_h() + 2.0
+    }
+
     pub fn new() -> Ui {
         Ui {
             view: View::Main,
@@ -401,6 +476,7 @@ impl Ui {
             deceive: false,
             deceive_path: None,
             deceive_sha256: None,
+            deceive_version: None,
             deceive_checking: false,
             drag: None,
             press_y: 0.0,
@@ -412,6 +488,7 @@ impl Ui {
             updates: Updates::Off,
             error: None,
             hover: None,
+            menu: None,
             pressed: None,
             motion: Motion::default(),
             shown_page: Page::Main,
@@ -460,11 +537,13 @@ impl Ui {
         self.motion.current(K_PAGE, now).is_some_and(|p| p < 1.0)
     }
 
+    /// The control at (x, y). While a menu is open, only its items and its button count.
     pub fn hit(&self, x: f32, y: f32) -> Option<Act> {
         let y = y + self.scroll;
         self.controls
             .iter()
             .rev()
+            .filter(|c| self.menu.is_none_or(|m| m.has_item(c.action) || m.opener() == c.action))
             .find(|c| c.enabled && x >= c.area.left && x < c.area.right && y >= c.area.top && y < c.area.bottom)
             .map(|c| c.action)
     }
@@ -474,22 +553,26 @@ impl Ui {
         self.controls.iter().find(|c| c.action == a).map(|c| c.area)
     }
 
+    /// Moves focus to the next control (or the previous), round from the end to the start. While a
+    /// menu is open it moves among the menu's items.
     pub fn move_focus(&mut self, backwards: bool) {
         self.keyboard = true;
-        let mut controls = self.controls.iter().filter(|c| c.enabled);
+        let menu = self.menu;
+        let usable = |c: &&Control| c.enabled && menu.is_none_or(|m| m.has_item(c.action));
+        let mut controls = self.controls.iter().filter(usable);
         self.focus = if backwards {
             let mut controls = controls.rev();
             match self.focus {
                 Some(a) => controls.find(|c| c.action == a).and_then(|_| controls.next()),
                 None => controls.next(),
             }
-            .or_else(|| self.controls.iter().rev().find(|c| c.enabled))
+            .or_else(|| self.controls.iter().rev().find(usable))
         } else {
             match self.focus {
                 Some(a) => controls.find(|c| c.action == a).and_then(|_| controls.next()),
                 None => controls.next(),
             }
-            .or_else(|| self.controls.iter().find(|c| c.enabled))
+            .or_else(|| self.controls.iter().find(usable))
         }
         .map(|c| c.action);
         self.reveal_focus();
@@ -499,7 +582,7 @@ impl Ui {
     pub fn drag_target(&self) -> Option<usize> {
         let d = self.drag?;
         let last = self.accounts.len().checked_sub(1)?;
-        let slot = ((d.y - d.grab - ROWS_TOP) / ROW_PITCH).round().max(0.0) as usize;
+        let slot = ((d.y - d.grab - ROWS_TOP) / self.row_pitch()).round().max(0.0) as usize;
         Some(slot.min(last))
     }
 
@@ -507,14 +590,14 @@ impl Ui {
     pub fn drag_top(&self) -> Option<f32> {
         let d = self.drag?;
         let last = self.accounts.len().checked_sub(1)? as f32;
-        Some((d.y - d.grab).clamp(ROWS_TOP, ROWS_TOP + last * ROW_PITCH))
+        Some((d.y - d.grab).clamp(ROWS_TOP, ROWS_TOP + last * self.row_pitch()))
     }
 
     /// Lets the account at `index` glide from `from_top` to its own place (after a drop).
     pub fn land_row(&mut self, index: usize, from_top: f32, now: i64) {
         if let Some(a) = self.accounts.get(index) {
             let key = row_key(&a.nickname);
-            self.motion.start(key, from_top, ROWS_TOP + index as f32 * ROW_PITCH, now, MOTION_S);
+            self.motion.start(key, from_top, ROWS_TOP + index as f32 * self.row_pitch(), now, MOTION_S);
         }
     }
 
@@ -590,6 +673,7 @@ impl Ui {
             controls: &mut controls,
             hover: self.hover,
             pressed: self.pressed,
+            focus: if self.keyboard { self.focus } else { None },
             motion: &mut motion,
             now,
             fields_shown: self.fields_shown,
@@ -614,21 +698,11 @@ impl Ui {
         if let Some(p) = p {
             if self.keyboard {
                 // A text box shows its own caret and outline.
+                // The ring lies just inside the control's edge, following its corners.
                 if let Some(c) =
                     self.controls.iter().find(|c| Some(c.action) == self.focus && c.kind != ControlKind::Field)
                 {
-                    p.stroke(
-                        rect(
-                            c.area.left + 2.0,
-                            c.area.top + 2.0,
-                            c.area.right - c.area.left - 4.0,
-                            c.area.bottom - c.area.top - 4.0,
-                        ),
-                        6.0,
-                        t.accent_text,
-                        1.0,
-                        2.0,
-                    );
+                    p.stroke(inset(c.area, 1.0), (c.radius - 1.0).max(0.0), t.accent_text, 1.0, 2.0);
                 }
             }
             if let Some(m) = saved {
@@ -650,10 +724,6 @@ fn confirm_text(games: &str) -> String {
 /// What each moving value is, as a `Motion` key.
 #[derive(Clone, Copy)]
 pub enum Anim {
-    /// The chosen game's pill.
-    Launch = 1,
-    /// The theme pill.
-    Appearance = 2,
     /// A new view sliding and fading in.
     Page = 3,
     Ask = 10,
@@ -662,6 +732,9 @@ pub enum Anim {
     Deceive = 13,
     /// Focus ring of text box n: this plus n.
     Focus = 20,
+    /// An account row's highlight, and its handles taking the rank's place: this plus its index.
+    RowHot = 1 << 20,
+    Tools = 1 << 21,
     /// An account row's place in the list: this plus a hash of its nickname (`row_key`).
     Row = 1 << 22,
     /// The window's height, opacity and rise as it opens.
@@ -674,11 +747,11 @@ pub enum Anim {
     Hover = 1 << 24,
 }
 
-const K_LAUNCH: u32 = Anim::Launch as u32;
 const K_PAGE: u32 = Anim::Page as u32;
 const K_HOVER: u32 = Anim::Hover as u32;
 const K_FOCUS: u32 = Anim::Focus as u32;
-const K_APPEARANCE: u32 = Anim::Appearance as u32;
+const K_ROW_HOT: u32 = Anim::RowHot as u32;
+const K_TOOLS: u32 = Anim::Tools as u32;
 const K_ASK: u32 = Anim::Ask as u32;
 const K_USERNAMES: u32 = Anim::Usernames as u32;
 const K_STARTUP: u32 = Anim::Startup as u32;
@@ -687,11 +760,8 @@ const K_DECEIVE: u32 = Anim::Deceive as u32;
 /// Shown while a chosen Deceive is checked with GitHub.
 const DECEIVE_CHECKING: &str = "Checking Deceive\u{2026}";
 
-/// Where the main view's first account row starts (level with the other views' first row), and
-/// the distance from one row to the next.
+/// Where the main view's first account row starts (level with the other views' first row).
 pub const ROWS_TOP: f32 = 6.0;
-pub const ROW_PITCH: f32 = 40.0;
-const ROW_H: f32 = 38.0;
 
 /// The motion key of the account row for `nickname`, so a row glides to a new place even when its
 /// index changes.
@@ -719,6 +789,8 @@ struct Cv<'a, 'b> {
     controls: &'a mut Vec<Control>,
     hover: Option<Act>,
     pressed: Option<Act>,
+    /// The control with keyboard focus, when the keyboard is in use (its ring shows).
+    focus: Option<Act>,
     motion: &'a mut Motion,
     now: i64,
     fields_shown: bool,
@@ -728,26 +800,62 @@ fn center(r: D2D_RECT_F) -> (f32, f32) {
     ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0)
 }
 
+/// `r` moved in by `d` on every side.
+fn inset(r: D2D_RECT_F, d: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: r.left + d, top: r.top + d, right: r.right - d, bottom: r.bottom - d }
+}
+
+/// A 16-unit icon's points, placed `size` px wide around (cx, cy).
+fn icon_pts(cx: f32, cy: f32, size: f32, pts: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let s = size / 16.0;
+    pts.iter().map(|(x, y)| (cx + (x - 8.0) * s, cy + (y - 8.0) * s)).collect()
+}
+
 impl Cv<'_, '_> {
     fn fill(&self, r: D2D_RECT_F, radius: f32, c: Rgb, a: f32) {
-        if let Some(p) = self.p {
+        if let (Some(p), true) = (self.p, a > 0.0) {
             p.fill(r, radius, c, a);
         }
     }
     fn stroke(&self, r: D2D_RECT_F, radius: f32, c: Rgb, a: f32, width: f32) {
-        if let Some(p) = self.p {
+        if let (Some(p), true) = (self.p, a > 0.0) {
             p.stroke(r, radius, c, a, width);
         }
     }
-    fn shadow(&self, r: D2D_RECT_F, radius: f32) {
+    /// A 1 px outline just inside `r`.
+    fn outline(&self, r: D2D_RECT_F, radius: f32, c: Rgb, a: f32) {
+        self.stroke(inset(r, 0.5), radius - 0.5, c, a, 1.0);
+    }
+    fn drop_shadow(&self, r: D2D_RECT_F, radius: f32, blur: f32, dy: f32, strength: f32) {
         if let Some(p) = self.p {
-            p.shadow(r, radius, self.t.shadow);
+            p.drop_shadow(r, radius, blur, dy, strength);
         }
+    }
+    /// The small shadow under a raised button.
+    fn lift(&self, r: D2D_RECT_F) {
+        self.drop_shadow(r, 8.0, 1.5, 1.0, if self.t.dark { 0.4 } else { 0.07 });
+    }
+    /// The wide shadow under something floating over the panel: a menu, a lifted row.
+    fn float_shadow(&self, r: D2D_RECT_F, radius: f32, dy: f32) {
+        self.drop_shadow(r, radius, 14.0, dy, if self.t.dark { 0.5 } else { 0.12 });
     }
     fn lines(&self, pts: &[(f32, f32)], c: Rgb, w: f32) {
         if let Some(p) = self.p {
             p.polyline(pts, c, w);
         }
+    }
+    /// An icon drawn on a 16-unit grid, `size` px wide around (cx, cy); `w` is in grid units too.
+    fn icon(&self, cx: f32, cy: f32, size: f32, pts: &[(f32, f32)], c: Rgb, w: f32) {
+        if self.p.is_some() {
+            self.lines(&icon_pts(cx, cy, size, pts), c, w * size / 16.0);
+        }
+    }
+    /// A circle outline on the same grid.
+    #[allow(clippy::too_many_arguments)]
+    fn icon_ring(&self, cx: f32, cy: f32, size: f32, at: (f32, f32), r: f32, c: Rgb, w: f32) {
+        let s = size / 16.0;
+        let (x, y) = (cx + (at.0 - 8.0) * s, cy + (at.1 - 8.0) * s);
+        self.stroke(rect(x - r * s, y - r * s, 2.0 * r * s, 2.0 * r * s), r * s, c, 1.0, w * s);
     }
     fn text(&self, s: &str, f: Font, r: D2D_RECT_F, c: Rgb, a: Align, vc: bool) {
         if let Some(p) = self.p {
@@ -761,9 +869,16 @@ impl Cv<'_, '_> {
         }
     }
     fn dot(&self, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
-        if let Some(p) = self.p {
+        if let (Some(p), true) = (self.p, a > 0.0) {
             p.circle(x, y, r, c, a);
         }
+    }
+    /// A rule across the content, inset like the rows' text; returns the space it takes.
+    fn rule(&self, y: f32) -> f32 {
+        if let Some(p) = self.p {
+            p.line(EDGE, y + 6.5, WIDTH - EDGE, y + 6.5, self.t.line, 1.0);
+        }
+        13.0
     }
     /// Highlighted: under the pointer, or held down with the pointer still over it.
     fn hot(&self, a: Act) -> bool {
@@ -774,9 +889,16 @@ impl Cv<'_, '_> {
         let target = if self.hot(a) { 1.0 } else { 0.0 };
         self.motion.fade_for(K_HOVER | a.child_id() as u32, target, self.now, HOVER_S)
     }
+    fn fade(&mut self, key: u32, on: bool, dur: f64) -> f32 {
+        self.motion.fade_for(key, if on { 1.0 } else { 0.0 }, self.now, dur)
+    }
+    /// Records a control: where it is, what it does and what a screen reader calls it. `radius`
+    /// is its corners', for the focus ring.
+    #[allow(clippy::too_many_arguments)]
     fn control(
         &mut self,
         area: D2D_RECT_F,
+        radius: f32,
         action: Act,
         name: impl FnOnce() -> String,
         kind: ControlKind,
@@ -784,21 +906,19 @@ impl Cv<'_, '_> {
         value: Option<&str>,
     ) {
         if self.p.is_none() {
-            self.controls.push(Control { area, action, name: name(), value: value.map(str::to_owned), kind, enabled });
+            self.controls.push(Control {
+                area,
+                radius,
+                action,
+                name: name(),
+                value: value.map(str::to_owned),
+                kind,
+                enabled,
+            });
         }
     }
     fn measure(&self, s: &str, f: Font, w: f32) -> (f32, f32) {
         self.g.measure(s, f, w)
-    }
-    /// How far to move a line in font `f` so it sits on the baseline of a line in font `on`, when
-    /// both are centred in boxes of the same height.
-    fn baseline_shift(&self, f: Font, on: Font) -> f32 {
-        let (lh, bl) = self.g.line_box(f);
-        let (lh_on, bl_on) = self.g.line_box(on);
-        (lh - lh_on) / 2.0 + bl_on - bl
-    }
-    fn anim(&mut self, key: u32, target: f32) -> f32 {
-        self.motion.value(key, target, self.now)
     }
 
     /// Wrapped text at `y`; returns its height.
@@ -808,49 +928,282 @@ impl Cv<'_, '_> {
         h
     }
 
-    /// A small square icon button; `draw` paints the glyph centred at the given point in `ink`
-    /// (`rest` when not hovered).
-    fn icon_button(
-        &mut self,
-        r: D2D_RECT_F,
-        act: Act,
-        name: String,
-        on_hover: Rgb,
-        rest: Rgb,
-        draw: impl FnOnce(&Self, f32, f32, Rgb),
-    ) {
+    /// A 16 px check box centred on (cx, cy): green with a tick when on, an outline when off,
+    /// fading between the two. `k` is how far its row is hovered.
+    fn check_box(&mut self, cx: f32, cy: f32, key: u32, on: bool, k: f32) {
         let t = *self.t;
-        let k = self.hover_t(act);
-        if k > 0.0 {
-            self.fill(r, 7.0, on_hover, k);
+        let filled = self.fade(key, on, MOTION_S);
+        let b = rect(cx - 8.0, cy - 8.0, 16.0, 16.0);
+        if filled < 1.0 {
+            self.stroke(inset(b, 0.75), 4.25, t.box_off.mix(t.muted, k), 1.0 - filled, 1.5);
         }
-        let (cx, cy) = center(r);
-        draw(self, cx, cy, rest.mix(t.text, k));
-        self.control(r, act, || name, ControlKind::Button, true, None);
+        if filled > 0.0 {
+            self.fill(b, 5.0, t.live, filled);
+            if filled > 0.5 {
+                // Near-black on the bright green of the dark theme, white on the deeper green of
+                // the light one.
+                let tick = if t.dark { Rgb(0x0B0B0B) } else { Rgb(0xFFFFFF) };
+                self.lines(&[(cx - 3.0, cy + 0.2), (cx - 1.0, cy + 2.2), (cx + 3.0, cy - 2.2)], tick, 1.8);
+            }
+        }
+    }
+
+    /// A strip along the foot of a view, a shade darker than the panel, with a hairline above.
+    fn footer_band(&self, y: f32) -> f32 {
+        self.fill(rect(0.0, y, WIDTH, FOOT_H), 0.0, self.t.footer, 1.0);
+        if let Some(p) = self.p {
+            p.line(0.0, y + 0.5, WIDTH, y + 0.5, self.t.line, 1.0);
+        }
+        FOOT_H
+    }
+
+    /// One saved account: a dot for the one last signed in to, the nickname over the Riot
+    /// username and RR, and the rank's icon at the end, which gives way to edit and drag handles
+    /// while the row is under the pointer or focused. `lifted`: being dragged. Returns its height.
+    fn account(&mut self, y: f32, i: usize, a: &Account, ui: &Ui, lifted: bool) -> f32 {
+        let name = a.nickname.as_str();
+        let t = *self.t;
+        let h = ui.row_h();
+        let row = rect(LIST_X, y, LIST_W, h);
+        let mid = y + h / 2.0;
+        let busy = ui.busy.is_some();
+        let signing_in = ui.busy.as_deref() == Some(name);
+        let last = ui.last.as_deref() == Some(name);
+        let (switch, edit_act, grip_act) = (Act::Switch(i), Act::Edit(i), Act::Grip(i));
+        let mine = |x: Option<Act>| x.is_some_and(|x| x == switch || x == edit_act || x == grip_act);
+        // The handles show for the row under the pointer or focused (not while it signs in).
+        let pointed = [switch, edit_act, grip_act].iter().any(|&x| self.hot(x));
+        let hot = lifted || (!signing_in && (pointed || mine(self.focus)));
+        let tools = self.fade(K_TOOLS + i as u32, hot, HOVER_S);
+        let lit = self.fade(K_ROW_HOT + i as u32, signing_in || (!busy && hot), HOVER_S);
+        let under = if lifted { t.menu } else { t.bg.mix(t.hover, lit) };
+        if !lifted {
+            self.fill(row, 8.0, t.hover, lit);
+        }
+        if signing_in || last {
+            self.dot(LEAD_X, mid, 3.0, if signing_in { t.accent } else { t.live }, 1.0);
+        }
+
+        let edit = rect(LIST_X + LIST_W - 6.0 - 44.0, mid - 14.0, 24.0, 28.0);
+        let grip = rect(edit.right, mid - 14.0, 20.0, 28.0);
+        let room = edit.left - 6.0 - TEXT_X;
+        let line2 = if signing_in {
+            "Signing in\u{2026}".to_string()
+        } else {
+            let user = if ui.show_usernames { a.username.as_str() } else { "" };
+            let rr = a.rank.and_then(|r| r.rr_label()).unwrap_or_default();
+            [user, rr.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{00B7} ")
+        };
+        let ink = if busy && !signing_in { t.faint } else { t.text };
+        if line2.is_empty() {
+            self.line(name, Font::BodyMedium, rect(TEXT_X, y, room, h), ink, Align::Left);
+        } else {
+            let top = mid - 17.5;
+            self.line(name, Font::BodyMedium, rect(TEXT_X, top, room, 18.0), ink, Align::Left);
+            let c2 = if signing_in { t.accent_text } else { t.faint };
+            self.line(&line2, Font::Small, rect(TEXT_X, top + 19.0, room, 16.0), c2, Align::Left);
+        }
+        // The rank's icon, alone at the row's end; unranked stays in the background.
+        if let (Some(r), Some(p)) = (a.rank.filter(|r| Gfx::has_rank_icon(r.tier)), self.p) {
+            let ink = if busy && !signing_in {
+                0.35
+            } else if r.tier == 0 {
+                0.55
+            } else {
+                1.0
+            };
+            let x = LIST_X + LIST_W - 6.0 - 13.0 - RANK_ICON;
+            if tools < 1.0 {
+                p.rank_icon(r.tier, x, mid - RANK_ICON / 2.0, RANK_ICON, ink * (1.0 - tools));
+            }
+        }
+
+        let status = if signing_in {
+            "Signing in\u{2026}"
+        } else if last {
+            "Last used"
+        } else {
+            ""
+        };
+        let spoken = [status.to_string(), a.rank.and_then(|r| r.spoken()).unwrap_or_default()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.control(
+            row,
+            8.0,
+            switch,
+            || format!("Sign in to {name}"),
+            ControlKind::Button,
+            !busy,
+            (!spoken.is_empty()).then_some(spoken.as_str()),
+        );
+        // The account being signed in can't be changed under the switch; the others can.
+        let on_edit = self.hover_t(edit_act);
+        let ink = under.mix(t.muted.mix(t.text, on_edit), tools);
+        if tools > 0.0 {
+            let pencil = [(11.0, 2.5), (13.5, 5.0), (6.0, 12.5), (2.75, 13.25), (3.5, 10.0), (11.0, 2.5)];
+            let (cx, cy) = center(edit);
+            self.icon(cx, cy, 13.0, &pencil, ink, 1.6);
+        }
+        self.control(edit, 6.0, edit_act, || format!("Edit {name}"), ControlKind::Button, !signing_in, None);
+        // The handle: two columns of three dots. Held, it carries the row; it never signs in.
+        let on_grip = self.hover_t(grip_act);
+        let held = self.pressed == Some(grip_act);
+        let grip_ink = if held { t.text } else { t.muted.mix(t.text, on_grip) };
+        let ink = under.mix(grip_ink, tools * if busy { 0.4 } else { 1.0 });
+        if tools > 0.0 {
+            let (gx, gy) = center(grip);
+            for (dx, dy) in [(-2.0, -4.0), (2.0, -4.0), (-2.0, 0.0), (2.0, 0.0), (-2.0, 4.0), (2.0, 4.0)] {
+                self.dot(gx + dx, gy + dy, 1.0, ink, 1.0);
+            }
+        }
+        self.control(grip, 6.0, grip_act, || format!("Move {name}"), ControlKind::Button, !busy, None);
+        h
+    }
+
+    /// The list's last row: a plus and "Add account". Returns its height.
+    fn add_row(&mut self, y: f32) -> f32 {
+        let t = *self.t;
+        let h = 36.0;
+        let row = rect(LIST_X, y, LIST_W, h);
+        let k = self.hover_t(Act::Add);
+        self.fill(row, 8.0, t.hover, k);
+        let ink = t.muted.mix(t.text, k);
+        self.icon(LEAD_X, y + h / 2.0, 13.0, &[(8.0, 3.0), (8.0, 13.0)], ink, 1.5);
+        self.icon(LEAD_X, y + h / 2.0, 13.0, &[(3.0, 8.0), (13.0, 8.0)], ink, 1.5);
+        self.line("Add account", Font::Body, rect(TEXT_X, y, LIST_W - TEXT_X, h), ink, Align::Left);
+        self.control(row, 8.0, Act::Add, || "Add account".into(), ControlKind::Button, true, None);
+        h
+    }
+
+    /// A drop-down button ending at `right`: its value and a chevron (pointing up when its menu
+    /// opens upward), on a text box's surface. Returns its area.
+    #[allow(clippy::too_many_arguments)]
+    fn picker(
+        &mut self,
+        right: f32,
+        top: f32,
+        h: f32,
+        value: &str,
+        act: Act,
+        name: &str,
+        open: bool,
+        up: bool,
+    ) -> D2D_RECT_F {
+        let t = *self.t;
+        let tw = self.measure(value, Font::Label, 200.0).0.ceil();
+        let w = 10.0 + tw + 8.0 + 12.0 + 8.0;
+        let r = rect(right - w, top, w, h);
+        let k = self.hover_t(act).max(if open { 1.0 } else { 0.0 });
+        self.fill(r, 8.0, t.field, 1.0);
+        self.outline(r, 8.0, t.field_line.mix(t.box_off, 0.45 * k), 1.0);
+        self.line(value, Font::Label, rect(r.left + 10.0, top, tw + 4.0, h), t.text, Align::Left);
+        let chevron: &[(f32, f32)] =
+            if up { &[(4.5, 9.5), (8.0, 6.0), (11.5, 9.5)] } else { &[(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)] };
+        self.icon(r.right - 8.0 - 6.0, top + h / 2.0, 12.0, chevron, t.muted.mix(t.text, k), 1.6);
+        self.control(r, 8.0, act, || name.into(), ControlKind::Menu(open), true, Some(value));
+        r
+    }
+
+    /// A menu over the panel, its top-left corner at `x`, `y`. Each item is its label, spoken
+    /// name, action and whether it is the one chosen (ticked). Drawn last, so it lies over
+    /// everything.
+    fn menu(&mut self, x: f32, y: f32, w: f32, items: &[(&str, String, Act, bool)]) {
+        let t = *self.t;
+        let r = rect(x, y, w, menu_height(items.len()));
+        self.float_shadow(r, 10.0, 12.0);
+        self.fill(r, 10.0, t.menu, 1.0);
+        self.outline(r, 10.0, t.edge, 1.0);
+        let mut iy = y + 5.0;
+        for (label, name, act, on) in items {
+            let item = rect(x + 5.0, iy, w - 10.0, MENU_ITEM_H);
+            let k = self.hover_t(*act);
+            self.fill(item, 6.0, t.menu_hover, k);
+            self.line(label, Font::Small, rect(item.left + 10.0, iy, w - 50.0, MENU_ITEM_H), t.text, Align::Left);
+            if *on {
+                let tick = [(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)];
+                self.icon(item.right - 8.0 - 7.0, iy + MENU_ITEM_H / 2.0, 14.0, &tick, t.text, 1.6);
+            }
+            self.control(item, 6.0, *act, || name.clone(), ControlKind::Choice(*on), true, None);
+            iy += MENU_ITEM_H;
+        }
+    }
+
+    /// The main view's foot: Deceive on the left; what opens after sign-in, and Settings, on the
+    /// right. Returns its height and the launch picker's area.
+    fn main_footer(&mut self, y: f32, ui: &Ui) -> (f32, D2D_RECT_F) {
+        let t = *self.t;
+        let h = self.footer_band(y);
+        let top = y + FOOT_BTN_Y;
+        let lw = self.measure("Deceive", Font::Body, 200.0).0.ceil();
+        let deceive = rect(8.0, top, 6.0 + 16.0 + 10.0 + lw + 8.0, FOOT_BTN_H);
+        let k = self.hover_t(Act::Deceive);
+        self.fill(deceive, 8.0, t.hover, k);
+        self.check_box(LEAD_X, top + FOOT_BTN_H / 2.0, K_DECEIVE, ui.deceive, k);
+        self.line("Deceive", Font::Body, rect(TEXT_X, top, lw + 4.0, FOOT_BTN_H), t.text, Align::Left);
+        self.control(deceive, 8.0, Act::Deceive, || "Deceive".into(), ControlKind::Toggle(ui.deceive), true, None);
+
+        let settings = rect(WIDTH - 6.0 - FOOT_BTN_H, top, FOOT_BTN_H, FOOT_BTN_H);
+        let open = ui.menu == Some(Menu::Launch);
+        let name = launch_name(ui);
+        let picker = self.picker(
+            settings.left - 4.0,
+            top,
+            FOOT_BTN_H,
+            name,
+            Act::LaunchMenu,
+            "Launch after sign-in",
+            open,
+            true,
+        );
+        let k = self.hover_t(Act::Settings);
+        self.fill(settings, 8.0, t.hover, k);
+        self.sliders(settings.left + 16.0, top + 16.0, t.muted.mix(t.text, k));
+        self.control(settings, 8.0, Act::Settings, || "Settings".into(), ControlKind::Button, true, None);
+        (h, picker)
+    }
+
+    /// Two sliders: Settings' icon.
+    fn sliders(&self, cx: f32, cy: f32, ink: Rgb) {
+        for seg in [
+            [(2.5, 4.5), (8.5, 4.5)],
+            [(11.5, 4.5), (13.5, 4.5)],
+            [(2.5, 11.5), (4.5, 11.5)],
+            [(7.5, 11.5), (13.5, 11.5)],
+        ] {
+            self.icon(cx, cy, 15.0, &seg, ink, 1.5);
+        }
+        self.icon_ring(cx, cy, 15.0, (10.0, 4.5), 1.5, ink, 1.5);
+        self.icon_ring(cx, cy, 15.0, (6.0, 11.5), 1.5, ink, 1.5);
     }
 
     /// Width of a footer button with this label (and an icon before it, if any).
     fn button_width(&self, label: &str, kind: Btn, icon: bool) -> f32 {
-        let w = self.measure(label, Font::Label, 300.0).0 + if icon { 40.0 } else { 26.0 };
-        match kind {
-            Btn::Primary => w.max(64.0),
-            Btn::Quiet | Btn::Danger(_) => w,
-        }
+        let tw = self.measure(label, Font::Label, 300.0).0.ceil();
+        let pad = match kind {
+            _ if icon => 11.0 + 13.0 + 6.0 + 13.0,
+            Btn::Raised => 32.0,
+            Btn::Danger => 28.0,
+            Btn::Quiet | Btn::Remove(_) | Btn::Off => 24.0,
+        };
+        tw + pad
     }
 
     /// Buttons at the right of a footer strip whose top is `band`, in order from left to right
     /// (the order Tab takes too).
-    fn buttons(&mut self, band: f32, items: &[(&str, &str, Act, Btn)]) {
-        let gap = 6.0;
-        let widths: Vec<f32> = items.iter().map(|i| self.button_width(i.0, i.3, false)).collect();
-        let mut x = FOOT_RIGHT - widths.iter().sum::<f32>() - gap * (items.len() as f32 - 1.0);
-        for (label, name, act, kind) in items {
-            x = self.button(x, band, label, name.to_string(), *act, *kind, None) + gap;
+    fn buttons(&mut self, band: f32, items: &[(&str, Act, Btn)]) {
+        let gap = 4.0;
+        let widths: Vec<f32> = items.iter().map(|i| self.button_width(i.0, i.2, false)).collect();
+        let mut x = WIDTH - 8.0 - widths.iter().sum::<f32>() - gap * (items.len() as f32 - 1.0);
+        for (label, act, kind) in items {
+            x = self.button(x, band, label, label.to_string(), *act, *kind, None) + gap;
         }
     }
 
     /// A button in a footer strip whose top is `band`, starting at `left`; returns its right edge.
-    /// The accent stays for what is on, selected or focused. `name` is what a screen reader hears.
+    /// `name` is what a screen reader hears.
     #[allow(clippy::too_many_arguments)]
     fn button(
         &mut self,
@@ -865,32 +1218,40 @@ impl Cv<'_, '_> {
         let t = *self.t;
         let w = self.button_width(label, kind, icon.is_some());
         let r = rect(left, band + FOOT_BTN_Y, w, FOOT_BTN_H);
-        let k = self.hover_t(act);
+        let k = if kind == Btn::Off { 0.0 } else { self.hover_t(act) };
+        let raised = |c: &Self, bg: Rgb, edge: Rgb| {
+            c.lift(r);
+            c.fill(r, 8.0, bg, 1.0);
+            c.outline(r, 8.0, edge, 1.0);
+        };
         let ink = match kind {
-            Btn::Primary => {
-                self.shadow(r, 7.0);
-                self.fill(r, 7.0, t.raised.mix(t.off, 0.4 * k), 1.0);
+            Btn::Raised => {
+                raised(self, t.raised.mix(t.raised_hover, k), t.raised_line);
                 t.text
             }
+            Btn::Danger => {
+                raised(self, t.raised.mix(t.danger, k), t.raised_line.mix(t.danger, k));
+                t.text.mix(Rgb(0xFFFFFF), k)
+            }
             Btn::Quiet => {
-                self.fill(r, 7.0, t.raised, k);
+                self.fill(r, 8.0, t.hover, k);
                 t.muted.mix(t.text, k)
             }
-            Btn::Danger(armed) => {
+            Btn::Remove(armed) => {
                 let red = if armed { 1.0 } else { k };
-                self.fill(r, 7.0, t.bad, 0.12 * red);
+                self.fill(r, 8.0, t.bad, (if t.dark { 0.12 } else { 0.08 }) * red);
                 t.muted.mix(t.bad, red)
             }
+            Btn::Off => t.faint,
         };
-        let mut x = r.left + 13.0;
         if let Some(draw) = icon {
-            draw(self, r.left + 16.0, r.top + FOOT_BTN_H / 2.0, ink);
-            x = r.left + 28.0;
+            draw(self, r.left + 11.0 + 6.5, r.top + FOOT_BTN_H / 2.0, ink);
+            let x = r.left + 11.0 + 13.0 + 6.0;
+            self.line(label, Font::Label, rect(x, r.top, r.right - x, FOOT_BTN_H), ink, Align::Left);
+        } else {
+            self.line(label, Font::Label, r, ink, Align::Center);
         }
-        let align = if icon.is_some() { Align::Left } else { Align::Center };
-        let text = if icon.is_some() { rect(x, r.top, r.right - x, FOOT_BTN_H) } else { r };
-        self.line(label, Font::Label, text, ink, align);
-        self.control(r, act, || name, ControlKind::Button, true, None);
+        self.control(r, 8.0, act, || name, ControlKind::Button, kind != Btn::Off, None);
         r.right
     }
 
@@ -898,255 +1259,18 @@ impl Cv<'_, '_> {
     /// its height.
     fn check_row(&mut self, y: f32, key: u32, label: &str, on: bool, act: Act) -> f32 {
         let t = *self.t;
-        let h = 38.0;
-        let row = rect(LIST_X, y, LIST_W, h);
+        let row = rect(LIST_X, y, LIST_W, SET_ROW_H);
         let k = self.hover_t(act);
-        if k > 0.0 {
-            self.fill(row, 8.0, t.hover, k);
-        }
-        self.line(label, Font::Body, rect(EDGE, y, WIDTH - 2.0 * EDGE - 48.0, h), t.text, Align::Left);
-        self.check_box(WIDTH - EDGE - 7.5, y + h / 2.0, key, on, k);
-        self.control(row, act, || label.into(), ControlKind::Toggle(on), true, None);
-        h
-    }
-
-    /// A 15 px check box centred on (cx, cy): green with a tick when on, an outline when off,
-    /// fading between the two. `k` is how far the row is hovered.
-    fn check_box(&mut self, cx: f32, cy: f32, key: u32, on: bool, k: f32) {
-        let t = *self.t;
-        let filled = self.motion.fade_for(key, if on { 1.0 } else { 0.0 }, self.now, MOTION_S);
-        let b = rect(cx - 7.5, cy - 7.5, 15.0, 15.0);
-        if filled < 1.0 {
-            self.stroke(rect(b.left + 0.75, b.top + 0.75, 13.5, 13.5), 3.5, t.muted.mix(t.text, k), 1.0 - filled, 1.5);
-        }
-        if filled > 0.0 {
-            self.fill(b, 4.0, t.live, filled);
-            // The panel's own background makes the tick: dark on the bright green of the dark
-            // theme, white on the deeper green of the light one.
-            if filled > 0.5 {
-                self.lines(&[(cx - 3.6, cy + 0.2), (cx - 1.1, cy + 2.8), (cx + 3.8, cy - 2.6)], t.bg, 1.8);
-            }
-        }
-    }
-
-    /// A thin rule between groups of rows; returns the space it takes.
-    fn divider(&self, y: f32) -> f32 {
-        if let Some(p) = self.p {
-            p.line(EDGE, y + 6.5, WIDTH - EDGE, y + 6.5, self.t.line, 1.0);
-        }
-        14.0
-    }
-
-    /// A text box's label above it; returns the space it takes.
-    fn field_label(&self, s: &str, y: f32) -> f32 {
-        self.text(s, Font::Tiny, rect(EDGE, y, WIDTH - 2.0 * EDGE, 20.0), self.t.faint, Align::Left, true);
-        22.0
-    }
-
-    /// A strip along the foot of a view, a shade darker than the panel, with a hairline above.
-    fn footer_band(&self, y: f32) -> f32 {
-        let h = FOOT_H;
-        self.fill(rect(0.0, y, WIDTH, h), 0.0, self.t.footer, 1.0);
-        if let Some(p) = self.p {
-            p.line(0.0, y + 0.5, WIDTH, y + 0.5, self.t.line, 1.0);
-        }
-        h
-    }
-
-    /// One saved account: a dot (lit for the one last signed in to), the nickname, its Riot
-    /// username, and an edit button. Returns its height.
-    fn account(&mut self, y: f32, i: usize, a: &Account, ui: &Ui) -> f32 {
-        let name = a.nickname.as_str();
-        let t = *self.t;
-        let h = 38.0;
-        let row = rect(LIST_X, y, LIST_W, h);
-        let busy = ui.busy.is_some();
-        let signing_in = ui.busy.as_deref() == Some(name);
-        let last = ui.last.as_deref() == Some(name);
-        let on_row = self.hover_t(Act::Switch(i));
-        let on_edit = self.hover_t(Act::Edit(i));
-        let k = if busy { 0.0 } else { on_row.max(on_edit) };
-        if k > 0.0 {
-            self.fill(row, 8.0, t.hover, k);
-        }
-        self.dot(LIST_X + 12.0, y + h / 2.0, 4.0, if last { t.live } else { t.off }, 1.0);
-
-        let grip = rect(LIST_X + LIST_W - 24.0, y + 5.0, 20.0, 28.0);
-        let edit = rect(grip.left - 30.0, y + 5.0, 28.0, 28.0);
-        let status = if signing_in {
-            "Signing in\u{2026}"
-        } else if last {
-            "Last used"
-        } else {
-            ""
-        };
-        // Only "Signing in…" is written out; "Last used" is the lit dot (and its spoken value).
-        let shown = if signing_in { status } else { "" };
-        let sw = if shown.is_empty() { 0.0 } else { self.measure(shown, Font::Small, 200.0).0 + 2.0 };
-        // The smaller text shares the nickname's baseline rather than being centred on its own.
-        let sy = y + self.baseline_shift(Font::Small, Font::BodyMedium);
-        if sw > 0.0 {
-            self.text(shown, Font::Small, rect(edit.left - 6.0 - sw, sy, sw, h), t.accent_text, Align::Right, true);
-        }
-        let nx = LIST_X + 26.0;
-        let room = edit.left - 8.0 - if sw > 0.0 { sw + 10.0 } else { 0.0 } - nx;
-        let user = if ui.show_usernames { a.username.as_str() } else { "" };
-        // The nickname keeps most of the room; the username takes what is left, if enough.
-        let nw =
-            (self.measure(name, Font::BodyMedium, 1000.0).0 + 2.0).min(if user.is_empty() { room } else { room * 0.7 });
-        self.line(
-            name,
-            Font::BodyMedium,
-            rect(nx, y, nw, h),
-            if busy && !signing_in { t.faint } else { t.text },
-            Align::Left,
-        );
-        let ux = nx + nw + 8.0;
-        if !user.is_empty() && nx + room - ux > 24.0 {
-            self.line(user, Font::Small, rect(ux, sy, nx + room - ux, h), t.faint, Align::Left);
-        }
-
-        self.control(
-            row,
-            Act::Switch(i),
-            || format!("Sign in to {name}"),
-            ControlKind::Button,
-            !busy,
-            (!status.is_empty()).then_some(status),
-        );
-        let rest = t.faint.mix(t.muted, on_row);
-        self.icon_button(edit, Act::Edit(i), format!("Edit {name}"), t.raised, rest, |c, x, y, ink| {
-            c.pencil(x, y, ink)
-        });
-        // The handle: two columns of three dots. Held, it carries the row; it never signs in.
-        let on_grip = self.hover_t(Act::Grip(i));
-        let held = self.pressed == Some(Act::Grip(i));
-        let ink = if held { t.text } else { rest.mix(t.text, on_grip) };
-        let (gx, gy) = center(grip);
-        for (dx, dy) in [(-2.5, -5.0), (2.5, -5.0), (-2.5, 0.0), (2.5, 0.0), (-2.5, 5.0), (2.5, 5.0)] {
-            self.dot(gx + dx, gy + dy, 1.4, ink, 1.0);
-        }
-        self.control(grip, Act::Grip(i), || format!("Move {name}"), ControlKind::Button, !busy, None);
-        h
-    }
-
-    /// An action in the list ("Add account", "Settings"): an icon and a label. Returns its height.
-    fn action(&mut self, y: f32, label: &str, act: Act, icon: impl FnOnce(&Self, f32, f32, Rgb)) -> f32 {
-        self.action_named(y, label, label, act, icon)
-    }
-
-    /// An action whose spoken name differs from its label.
-    fn action_named(
-        &mut self,
-        y: f32,
-        label: &str,
-        name: &str,
-        act: Act,
-        icon: impl FnOnce(&Self, f32, f32, Rgb),
-    ) -> f32 {
-        let t = *self.t;
-        let h = 34.0;
-        let row = rect(LIST_X, y, LIST_W, h);
-        let k = self.hover_t(act);
-        if k > 0.0 {
-            self.fill(row, 8.0, t.hover, k);
-        }
-        icon(self, LIST_X + 16.0, y + h / 2.0, t.muted.mix(t.text, k));
-        self.line(label, Font::Body, rect(LIST_X + 34.0, y, LIST_W - 42.0, h), t.text, Align::Left);
-        self.control(row, act, || name.into(), ControlKind::Button, true, None);
-        h
-    }
-
-    /// An action that is on or off, in the list beside the others: a box in the icon's place,
-    /// green with a tick when on and empty when off. Returns its height.
-    fn check_action(&mut self, y: f32, key: u32, label: &str, on: bool, act: Act) -> f32 {
-        let t = *self.t;
-        let h = 34.0;
-        let row = rect(LIST_X, y, LIST_W, h);
-        let k = self.hover_t(act);
-        if k > 0.0 {
-            self.fill(row, 8.0, t.hover, k);
-        }
-        self.check_box(LIST_X + 16.0, y + h / 2.0, key, on, k);
-        self.line(label, Font::Body, rect(LIST_X + 34.0, y, LIST_W - 42.0, h), t.text, Align::Left);
-        self.control(row, act, || label.into(), ControlKind::Toggle(on), true, None);
-        h
-    }
-
-    /// A settings row that opens something: its name on the left, what clicking does on the right.
-    /// Returns its height.
-    fn open_row(&mut self, y: f32, title: &str, verb: &str, name: &str, value: &str, act: Act) -> f32 {
-        let t = *self.t;
-        let h = 38.0;
-        let row = rect(LIST_X, y, LIST_W, h);
-        let k = self.hover_t(act);
-        if k > 0.0 {
-            self.fill(row, 8.0, t.hover, k);
-        }
-        self.line(title, Font::Body, rect(EDGE, y, WIDTH - 2.0 * EDGE - 110.0, h), t.text, Align::Left);
-        let vy = y + self.baseline_shift(Font::Label, Font::Body);
-        self.line(verb, Font::Label, rect(WIDTH - EDGE - 110.0, vy, 110.0, h), t.muted.mix(t.text, k), Align::Right);
-        self.control(row, act, || name.into(), ControlKind::Button, true, Some(value));
-        h
-    }
-
-    /// The strip along the foot: what opens after sign-in, the Riot Client alone or a game, across
-    /// its whole width. The highlight slides to the chosen one. Returns its height.
-    fn footer(&mut self, y: f32, ui: &Ui) -> f32 {
-        let h = self.footer_band(y);
-        let client = "Launch after sign-in: Client".to_string();
-        let mut items = vec![("Client", client, Act::Launch(0), ui.launch.is_none())];
-        for (i, (short, full, id)) in LAUNCH_TARGETS.iter().enumerate() {
-            let on = ui.launch.as_deref() == Some(*id);
-            items.push((short, format!("Launch after sign-in: {full}"), Act::Launch(i + 1), on));
-        }
-        self.pills(y + FOOT_BTN_Y, K_LAUNCH, &items, true);
-        h
-    }
-
-    /// A row of short choices ending at the right edge, `top` their top; `across` spreads them
-    /// evenly over the whole width. The raised highlight glides to the chosen one. Each item is its
-    /// label, its spoken name, its action and whether it is chosen.
-    fn pills(&mut self, top: f32, key: u32, items: &[(&str, String, Act, bool)], across: bool) {
-        let t = *self.t;
-        let gap = 2.0;
-        let gaps = gap * (items.len() - 1) as f32;
-        let widths: Vec<f32> = if across {
-            vec![(FOOT_RIGHT - EDGE - gaps) / items.len() as f32; items.len()]
-        } else {
-            items.iter().map(|i| self.measure(i.0, Font::Label, 200.0).0 + 18.0).collect()
-        };
-        let mut x = FOOT_RIGHT - widths.iter().sum::<f32>() - gaps;
-        let cells: Vec<D2D_RECT_F> = widths
-            .iter()
-            .map(|w| {
-                let r = rect(x, top, *w, FOOT_BTN_H);
-                x += w + gap;
-                r
-            })
-            .collect();
-        if let Some(sel) = items.iter().position(|i| i.3) {
-            // Between two cells while it moves: position and width both glide.
-            let at = self.anim(key, sel as f32).clamp(0.0, (cells.len() - 1) as f32);
-            let (a, b) = (at.floor() as usize, (at.ceil() as usize).min(cells.len() - 1));
-            let f = at - a as f32;
-            let left = cells[a].left + (cells[b].left - cells[a].left) * f;
-            let right = cells[a].right + (cells[b].right - cells[a].right) * f;
-            let pill = rect(left, top, right - left, FOOT_BTN_H);
-            self.shadow(pill, 7.0);
-            self.fill(pill, 7.0, t.raised, 1.0);
-        }
-        for (i, (short, name, act, on)) in items.iter().enumerate() {
-            let k = self.hover_t(*act);
-            let ink = if *on { t.text } else { t.muted.mix(t.text, k) };
-            self.line(short, Font::Label, cells[i], ink, Align::Center);
-            self.control(cells[i], *act, || name.clone(), ControlKind::Choice(*on), true, None);
-        }
+        self.fill(row, 8.0, t.hover, k);
+        self.line(label, Font::Body, rect(EDGE, y, WIDTH - 2.0 * EDGE - 40.0, SET_ROW_H), t.text, Align::Left);
+        self.check_box(WIDTH - EDGE - 8.0, y + SET_ROW_H / 2.0, key, on, k);
+        self.control(row, 8.0, act, || label.into(), ControlKind::Toggle(on), true, None);
+        SET_ROW_H
     }
 
     /// The Settings foot: the version (which checks for an update when clicked, in the installed
-    /// copy) and Quit. Returns its height.
-    fn settings_footer(&mut self, y: f32, updates: &Updates) -> f32 {
+    /// copy) and Quit, which waits while a switch runs. Returns its height.
+    fn settings_footer(&mut self, y: f32, updates: &Updates, busy: bool) -> f32 {
         let t = *self.t;
         let h = self.footer_band(y);
         let version = env!("CARGO_PKG_VERSION");
@@ -1155,150 +1279,156 @@ impl Cv<'_, '_> {
             Updates::UpToDate => "Up to date".to_string(),
             _ => format!("Version {version}"),
         };
-        let w = self.button_width("Quit", Btn::Quiet, true);
-        let quit = FOOT_RIGHT - w;
-        let end = quit;
-        match updates {
-            Updates::Idle | Updates::UpToDate => {
-                let spoken = if matches!(updates, Updates::UpToDate) {
-                    format!("Version {version}, up to date. Check for updates")
-                } else {
-                    format!("Version {version}. Check for updates")
-                };
-                let right = self.button(LIST_X, y, &label, spoken, Act::CheckUpdates, Btn::Quiet, None);
-                debug_assert!(right <= end);
-            }
-            _ => {
-                // Where the version button's label sits, so the text doesn't jump.
-                let x = LIST_X + 13.0;
-                self.line(&label, Font::Label, rect(x, y, end - x - 6.0, h), t.muted, Align::Left);
-            }
+        let top = y + FOOT_BTN_Y;
+        let tw = self.measure(&label, Font::Small, 200.0).0.ceil();
+        let area = rect(EDGE - 6.0, top, tw + 12.0, FOOT_BTN_H);
+        let clickable = matches!(updates, Updates::Idle | Updates::UpToDate);
+        let k = if clickable { self.hover_t(Act::CheckUpdates) } else { 0.0 };
+        self.line(&label, Font::Small, rect(EDGE, top, tw + 4.0, FOOT_BTN_H), t.faint.mix(t.muted, k), Align::Left);
+        if clickable {
+            let spoken = if matches!(updates, Updates::UpToDate) {
+                format!("Version {version}, up to date. Check for updates")
+            } else {
+                format!("Version {version}. Check for updates")
+            };
+            self.control(area, 8.0, Act::CheckUpdates, || spoken, ControlKind::Button, true, None);
         }
-        self.button(quit, y, "Quit", "Quit AccountSwitcher".into(), Act::Quit, Btn::Quiet, Some(Self::power));
+        let w = self.button_width("Quit", Btn::Raised, true);
+        let kind = if busy { Btn::Off } else { Btn::Raised };
+        if busy {
+            // Quit waits for the switch: still raised, its label faint.
+            let r = rect(WIDTH - 8.0 - w, top, w, FOOT_BTN_H);
+            self.fill(r, 8.0, t.raised, 1.0);
+            self.outline(r, 8.0, t.raised_line, 1.0);
+        }
+        self.button(WIDTH - 8.0 - w, y, "Quit", "Quit AccountSwitcher".into(), Act::Quit, kind, Some(Self::power));
         h
     }
 
     /// A power symbol: an open ring with a stroke through the gap.
     fn power(&self, cx: f32, cy: f32, ink: Rgb) {
-        let r = 5.0;
-        let pts: Vec<(f32, f32)> = (0..=20)
+        self.icon(cx, cy, 13.0, &[(8.0, 2.0), (8.0, 8.0)], ink, 1.6);
+        let (ox, oy, r) = (8.0, 7.866, 5.0);
+        let pts: Vec<(f32, f32)> = (0..=24)
             .map(|n| {
-                // Clockwise from 1 o'clock round to 11 o'clock, leaving the top open.
-                let a = (35.0 + n as f32 * 290.0 / 20.0).to_radians();
-                (cx + r * a.sin(), cy - r * a.cos())
+                let a = (227.2 - n as f32 * 274.4 / 24.0f32).to_radians();
+                (ox + r * a.cos(), oy + r * a.sin())
             })
             .collect();
-        self.lines(&pts, ink, 1.4);
-        self.lines(&[(cx, cy - 6.5), (cx, cy - 1.0)], ink, 1.4);
+        self.icon(cx, cy, 13.0, &pts, ink, 1.6);
     }
 
-    /// A bin: lid, handle and a tapered body with two ribs.
+    /// A bin: lid, handle and a tapered body.
     fn bin(&self, cx: f32, cy: f32, ink: Rgb) {
-        let p = |a: f32, b: f32| (cx + a, cy + b);
-        self.lines(&[p(-5.5, -3.5), p(5.5, -3.5)], ink, 1.4);
-        self.lines(&[p(-2.0, -3.5), p(-2.0, -5.5), p(2.0, -5.5), p(2.0, -3.5)], ink, 1.4);
-        self.lines(&[p(-4.0, -3.5), p(-3.3, 5.5), p(3.3, 5.5), p(4.0, -3.5)], ink, 1.4);
-        self.lines(&[p(-1.2, -1.0), p(-1.2, 3.0)], ink, 1.2);
-        self.lines(&[p(1.2, -1.0), p(1.2, 3.0)], ink, 1.2);
+        self.icon(cx, cy, 13.0, &[(2.5, 4.5), (13.5, 4.5)], ink, 1.5);
+        self.icon(cx, cy, 13.0, &[(6.5, 4.5), (6.5, 3.0), (9.5, 3.0), (9.5, 4.5)], ink, 1.5);
+        self.icon(cx, cy, 13.0, &[(4.0, 4.5), (4.7, 13.0), (11.3, 13.0), (12.0, 4.5)], ink, 1.5);
     }
 
-    fn pencil(&self, cx: f32, cy: f32, ink: Rgb) {
-        let (x, y) = (cx - 8.0, cy - 8.0);
-        let p = |a: f32, b: f32| (x + a, y + b);
-        self.lines(&[p(3.5, 12.5), p(3.5, 10.0), p(10.5, 3.0), p(13.0, 5.5), p(6.0, 12.5), p(3.5, 12.5)], ink, 1.4);
-        self.lines(&[p(8.75, 4.75), p(11.25, 7.25)], ink, 1.4);
-    }
-
-    /// A small gear: a ring with eight short spokes.
-    fn gear(&self, cx: f32, cy: f32, ink: Rgb) {
-        if let Some(p) = self.p {
-            p.stroke(rect(cx - 2.6, cy - 2.6, 5.2, 5.2), 2.6, ink, 1.0, 1.4);
-        }
-        for n in 0..8 {
-            let a = n as f32 * std::f32::consts::FRAC_PI_4;
-            let (dx, dy) = (a.cos(), a.sin());
-            self.lines(&[(cx + dx * 4.6, cy + dy * 4.6), (cx + dx * 6.6, cy + dy * 6.6)], ink, 1.4);
-        }
+    /// A ring with a mark inside: "!" for a problem, "i" for information.
+    fn mark(&self, cx: f32, cy: f32, size: f32, ink: Rgb, problem: bool) {
+        self.icon_ring(cx, cy, size, (8.0, 8.0), 6.25, ink, 1.5);
+        let s = size / 16.0;
+        let (stem, dot) = if problem { ((4.9, 8.5), 11.1) } else { ((7.5, 11.0), 4.9) };
+        self.icon(cx, cy, size, &[(8.0, stem.0), (8.0, stem.1)], ink, 1.5);
+        self.dot(cx, cy + (dot - 8.0) * s, 1.05 * s, ink, 1.0);
     }
 
     /// The accent swatches at the right of a row whose top is `y`: one circle per colour, the
-    /// chosen one ringed. Windows' own accent comes first, set apart by a short rule so it doesn't
-    /// read as a second blue.
+    /// chosen one ringed in its own colour.
     fn swatches(&mut self, y: f32, ui: &Ui) {
         let t = *self.t;
-        let (w, gap, apart) = (26.0, 2.0, 9.0);
+        let (w, gap) = (24.0, 2.0);
         let n = ACCENTS.len() as f32;
-        // The last circle's edge lines up with the switches and pills below and above it.
-        let x0 = FOOT_RIGHT - 7.0 - w / 2.0 - (n - 1.0) * (w + gap) - apart;
-        let top = y + 5.0;
-        if let Some(p) = self.p {
-            let x = x0 + w + (gap + apart) / 2.0;
-            p.line(x, top + 8.0, x, top + FOOT_BTN_H - 8.0, t.line, 1.0);
-        }
+        let x0 = WIDTH - EDGE + 3.0 - n * w - (n - 1.0) * gap;
+        let top = y + (SET_ROW_H - w) / 2.0;
         for (i, (name, rgb)) in ACCENTS.iter().enumerate() {
-            let r = rect(x0 + i as f32 * (w + gap) + if i > 0 { apart } else { 0.0 }, top, w, FOOT_BTN_H);
+            let r = rect(x0 + i as f32 * (w + gap), top, w, w);
             let (cx, cy) = center(r);
             let colour = rgb.map(Rgb).unwrap_or(ui.system_accent);
             let selected = ui.accent == i;
             // The ring moves to the chosen colour: the old one fades out as the new one fades in.
-            let chosen = self.motion.fade_for(
-                Anim::Accent as u32 | i as u32,
-                if selected { 1.0 } else { 0.0 },
-                self.now,
-                MOTION_S,
-            );
+            let chosen = self.fade(Anim::Accent as u32 | i as u32, selected, MOTION_S);
             let hover = self.hover_t(Act::Accent(i)) * (1.0 - chosen);
-            if let Some(p) = self.p {
-                let ring = rect(cx - 11.0, cy - 11.0, 22.0, 22.0);
-                if chosen > 0.0 {
-                    p.stroke(ring, 11.0, t.text, chosen, 1.5);
-                }
-                // Hover is a fainter, thinner ring, so it never reads as a second choice.
-                if hover > 0.0 {
-                    p.stroke(ring, 11.0, t.faint, 0.6 * hover, 1.0);
-                }
-            }
+            let ring = rect(cx - 9.75, cy - 9.75, 19.5, 19.5);
+            self.stroke(ring, 9.75, colour, chosen, 1.5);
+            // Hover is a fainter, thinner ring, so it never reads as a second choice.
+            self.stroke(ring, 9.75, t.faint, 0.6 * hover, 1.0);
             self.dot(cx, cy, 7.0, colour, 1.0);
             let label = if rgb.is_none() { "System accent".to_string() } else { name.to_string() };
-            self.control(r, Act::Accent(i), || format!("Accent: {label}"), ControlKind::Choice(selected), true, None);
+            let kind = ControlKind::Choice(selected);
+            self.control(r, 12.0, Act::Accent(i), || format!("Accent: {label}"), kind, true, None);
         }
     }
 
-    fn plus(&self, cx: f32, cy: f32, ink: Rgb) {
-        self.lines(&[(cx - 5.5, cy), (cx + 5.5, cy)], ink, 1.6);
-        self.lines(&[(cx, cy - 5.5), (cx, cy + 5.5)], ink, 1.6);
-    }
-
-    /// The top of a page: a list row like the main view's actions, a back arrow then the page's
-    /// name, that goes back when clicked. Returns where the page's content starts.
+    /// The top of a page: a back chevron and the page's name, which goes back when clicked, then a
+    /// rule. Returns where the page's content starts.
     fn back_row(&mut self, title: &str) -> f32 {
-        let y = 6.0;
-        let h = self.action_named(y, title, &format!("Back from {title}"), Act::Back, |c, x, y, ink| {
-            c.lines(&[(x + 2.0, y - 4.5), (x - 2.5, y), (x + 2.0, y + 4.5)], ink, 1.6);
-        });
-        // The same gap as between the main view's groups.
-        y + h + 8.0
+        let t = *self.t;
+        let r = rect(LIST_X, 6.0, LIST_W, 36.0);
+        let k = self.hover_t(Act::Back);
+        self.fill(r, 8.0, t.hover, k);
+        self.icon(LEAD_X, 24.0, 16.0, &[(10.0, 3.5), (5.5, 8.0), (10.0, 12.5)], t.muted.mix(t.text, k), 1.5);
+        self.line(title, Font::Title, rect(TEXT_X, 6.0, LIST_W - TEXT_X, 36.0), t.text, Align::Left);
+        self.control(r, 8.0, Act::Back, || format!("Back from {title}"), ControlKind::Button, true, None);
+        42.0 + self.rule(42.0)
     }
 
-    /// A settings row with a label on the left and its own controls on the right (drawn by the
-    /// caller). Returns its height.
-    fn labelled(&self, y: f32, label: &str) -> f32 {
-        let h = 38.0;
-        self.line(label, Font::Body, rect(EDGE, y, 120.0, h), self.t.text, Align::Left);
-        h
-    }
-
-    /// An error at the end of a view, in red. Returns its height.
-    fn error(&self, y: f32, error: &Option<String>) -> f32 {
-        match error {
-            Some(m) => 2.0 + self.para(m, Font::Small, EDGE, y + 2.0, WIDTH - 2.0 * EDGE, self.t.bad) + 4.0,
-            None => 0.0,
-        }
+    /// A message on a card between the content and the foot, its sides `x` in from the panel's: a
+    /// problem in red with "!", or a note in grey with "i". Returns the space it takes.
+    fn card(&self, x: f32, y: f32, text: &str, problem: bool) -> f32 {
+        let t = *self.t;
+        let (ink, words) = if problem { (t.bad, t.bad_text) } else { (t.muted, t.muted) };
+        let tx = x + 8.0 + 16.0 + 10.0;
+        let tw = WIDTH - x - 12.0 - tx;
+        let th = self.measure(text, Font::Small, tw).1;
+        let h = (th + 20.0).max(36.0);
+        let card = rect(x, y, WIDTH - 2.0 * x, h);
+        let tint = if problem { ink } else { t.text };
+        self.fill(card, 8.0, tint, if t.dark { 0.07 } else { 0.05 });
+        self.outline(card, 8.0, tint, if problem { 0.16 } else { 0.08 });
+        self.mark(x + 8.0 + 8.0, y + h / 2.0, 15.0, ink, problem);
+        self.para(text, Font::Small, tx, y + (h - th) / 2.0, tw, words);
+        h + 6.0
     }
 }
 
+/// The height of a menu of `n` items: a 1 px edge, 4 px in, then the items.
+fn menu_height(n: usize) -> f32 {
+    2.0 + 8.0 + n as f32 * MENU_ITEM_H
+}
+
+const RIOT_CLIENT: &str = "Riot Client";
+const LAUNCH_MENU_W: f32 = 180.0;
+const THEME_MENU_W: f32 = 140.0;
+
+/// What opens after sign-in, as the picker shows it.
+fn launch_name(ui: &Ui) -> &'static str {
+    LAUNCH_TARGETS.iter().find(|g| ui.launch.as_deref() == Some(g.2)).map_or(RIOT_CLIENT, |g| g.1)
+}
+
+/// The launch menu's item for a choice: `Launch(0)` is the Riot Client alone, `Launch(n)` the game
+/// at n - 1 of `riot::LAUNCH_TARGETS`.
+pub fn launch_item(launch: Option<&str>) -> Act {
+    Act::Launch(LAUNCH_TARGETS.iter().position(|g| Some(g.2) == launch).map_or(0, |g| g + 1))
+}
+
+/// The product id a launch menu item chooses (None: the Riot Client alone).
+pub fn launch_choice(item: usize) -> Option<&'static str> {
+    item.checked_sub(1).and_then(|g| LAUNCH_TARGETS.get(g)).map(|g| g.2)
+}
+
+/// The launch menu's items: the Riot Client alone, then each game.
+fn launch_items(ui: &Ui) -> Vec<(&'static str, String, Act, bool)> {
+    let chosen = launch_item(ui.launch.as_deref());
+    let names = std::iter::once(RIOT_CLIENT).chain(LAUNCH_TARGETS.iter().map(|g| g.1));
+    names
+        .enumerate()
+        .map(|(i, name)| (name, format!("Launch after sign-in: {name}"), Act::Launch(i), Act::Launch(i) == chosen))
+        .collect()
+}
+
 fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
-    let t = *c.t;
     // Each row glides to its place: rows make room under one being dragged, and settle after.
     let (from, target) = (ui.drag.map(|d| d.from), ui.drag_target());
     for (i, a) in ui.accounts.iter().enumerate() {
@@ -1310,105 +1440,122 @@ fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
             (Some(f), Some(to)) if to <= i && i < f => i + 1,
             _ => i,
         };
-        let y = c.anim(row_key(&a.nickname), ROWS_TOP + slot as f32 * ROW_PITCH);
-        c.account(y, i, a, ui);
+        let y = c.motion.value(row_key(&a.nickname), ROWS_TOP + slot as f32 * ui.row_pitch(), c.now);
+        c.account(y, i, a, ui, false);
     }
-    // The dragged row rides above the others, under the pointer.
+    let mut y = ROWS_TOP + ui.accounts.len() as f32 * ui.row_pitch();
+    y += c.add_row(y) + 6.0;
+    // The dragged row rides above the others, under the pointer, on a menu's surface.
     if let (Some(f), Some(top)) = (from, ui.drag_top()) {
-        let row = rect(LIST_X, top, LIST_W, 38.0);
-        c.shadow(row, 8.0);
-        c.fill(row, 8.0, t.raised, 1.0);
-        c.account(top, f, &ui.accounts[f], ui);
+        let t = *c.t;
+        let row = rect(LIST_X, top, LIST_W, ui.row_h());
+        c.drop_shadow(row, 8.0, 12.0, 10.0, if t.dark { 0.55 } else { 0.12 });
+        c.fill(row, 8.0, t.menu, 1.0);
+        c.stroke(inset(row, -0.5), 8.5, t.edge, 1.0, 1.0);
+        c.account(top, f, &ui.accounts[f], ui, true);
     }
-    // The accounts, then a rule (as between Settings' groups), then the actions.
-    let mut y = ROWS_TOP;
-    if !ui.accounts.is_empty() {
-        y += ui.accounts.len() as f32 * ROW_PITCH - (ROW_PITCH - ROW_H);
-        y += c.divider(y);
-    }
-    y += c.action(y, "Add account", Act::Add, |c, x, y, ink| c.plus(x, y, ink)) + 2.0;
-    y += c.check_action(y, K_DECEIVE, "Deceive", ui.deceive, Act::Deceive) + 2.0;
-    y += c.action(y, "Settings", Act::Settings, |c, x, y, ink| c.gear(x, y, ink));
-    y += 6.0;
     if ui.deceive_checking {
-        y += 2.0 + c.para(DECEIVE_CHECKING, Font::Small, EDGE, y + 2.0, WIDTH - 2.0 * EDGE, t.muted) + 4.0;
+        y += c.card(LIST_X, y, DECEIVE_CHECKING, false);
     }
-    y += c.error(y, &ui.error);
-    y + c.footer(y, ui)
+    if let Some(e) = &ui.error {
+        y += c.card(LIST_X, y, e, true);
+    }
+    // The launch menu opens upward from the foot: room for it above, however short the list.
+    let open = ui.menu == Some(Menu::Launch);
+    let items = launch_items(ui);
+    let mh = menu_height(items.len());
+    if open {
+        y = y.max(6.0 + mh + 2.0);
+    }
+    let (h, picker) = c.main_footer(y, ui);
+    if open {
+        c.menu(picker.right - LAUNCH_MENU_W, y - 2.0 - mh, LAUNCH_MENU_W, &items);
+    }
+    y + h
 }
 
 fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
-    // The same list as the main view: rows of 13 px text and 12 px pills, in groups set apart by
-    // thin rules.
-    let mut y = c.back_row("Settings") - 8.0;
-    y += c.divider(y);
-    let items: Vec<(&str, String, Act, bool)> = APPEARANCES
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (*n, format!("Theme: {n}"), Act::Appearance(i), ui.appearance == i))
-        .collect();
-    let h = c.labelled(y, "Theme");
-    c.pills(y + (h - FOOT_BTN_H) / 2.0, K_APPEARANCE, &items, false);
-    y += h + 2.0;
-    let h = c.labelled(y, "Accent");
+    let t = *c.t;
+    let mut y = c.back_row("Settings");
+    let theme_y = y;
+    c.line("Theme", Font::Body, rect(EDGE, y, 140.0, SET_ROW_H), t.text, Align::Left);
+    let open = ui.menu == Some(Menu::Theme);
+    let value = APPEARANCES[ui.appearance.min(APPEARANCES.len() - 1)];
+    let pill = c.picker(WIDTH - EDGE, y + 5.0, 30.0, value, Act::ThemeMenu, "Theme", open, false);
+    y += SET_ROW_H;
+    c.line("Accent", Font::Body, rect(EDGE, y, 140.0, SET_ROW_H), t.text, Align::Left);
     c.swatches(y, ui);
-    y += h;
-    y += c.divider(y);
-    y += c.check_row(y, K_USERNAMES, "Usernames", ui.show_usernames, Act::Usernames) + 2.0;
-    y += c.check_row(y, K_ASK, "Ask to close games", ui.ask, Act::Ask) + 2.0;
-    y += c.check_row(y, K_STARTUP, "Startup", ui.startup, Act::Startup) + 2.0;
-    let chosen = ui.deceive_path.is_some();
-    let (verb, value) = if chosen { ("Change\u{2026}", "Chosen") } else { ("Choose\u{2026}", "Not chosen") };
-    y += c.open_row(y, "Deceive", verb, "Choose Deceive", value, Act::ChooseDeceive);
-    y += 6.0;
+    y += SET_ROW_H;
+    y += c.rule(y);
+    y += c.check_row(y, K_USERNAMES, "Usernames", ui.show_usernames, Act::Usernames);
+    y += c.check_row(y, K_ASK, "Ask to close games", ui.ask, Act::Ask);
+    y += c.check_row(y, K_STARTUP, "Startup", ui.startup, Act::Startup);
+    // Deceive: which copy is used; clicking chooses another.
+    let row = rect(LIST_X, y, LIST_W, SET_ROW_H);
+    let k = c.hover_t(Act::ChooseDeceive);
+    c.fill(row, 8.0, t.hover, k);
+    c.line("Deceive", Font::Body, rect(EDGE, y, 120.0, SET_ROW_H), t.text, Align::Left);
+    let (shown, value) = match (&ui.deceive_version, ui.deceive_path.is_some()) {
+        (Some(v), true) => (format!("v{v}"), format!("Chosen, version {v}")),
+        (None, true) => ("Change".to_string(), "Chosen".to_string()),
+        _ => ("Choose".to_string(), "Not chosen".to_string()),
+    };
+    let ink = t.muted.mix(t.text, k);
+    let vw = c.measure(&shown, Font::Small, 200.0).0.ceil();
+    let right = row.right - 6.0;
+    c.icon(right - 7.0, y + SET_ROW_H / 2.0, 14.0, &[(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)], ink, 1.5);
+    c.line(&shown, Font::Small, rect(right - 14.0 - 4.0 - vw - 2.0, y, vw + 2.0, SET_ROW_H), ink, Align::Right);
+    c.control(row, 8.0, Act::ChooseDeceive, || "Choose Deceive".into(), ControlKind::Button, true, Some(&value));
+    y += SET_ROW_H + 6.0;
     if ui.deceive_checking {
-        y += 2.0 + c.para(DECEIVE_CHECKING, Font::Small, EDGE, y + 2.0, WIDTH - 2.0 * EDGE, c.t.muted) + 4.0;
+        y += c.card(LIST_X, y, DECEIVE_CHECKING, false);
     }
-    y += c.error(y, &ui.error);
-    y + c.settings_footer(y, &ui.updates)
+    if let Some(e) = &ui.error {
+        y += c.card(LIST_X, y, e, true);
+    }
+    let h = c.settings_footer(y, &ui.updates, ui.busy.is_some());
+    if open {
+        let items: Vec<(&str, String, Act, bool)> = APPEARANCES
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (*n, format!("Theme: {n}"), Act::Appearance(i), ui.appearance == i))
+            .collect();
+        c.menu(pill.right - THEME_MENU_W, theme_y + 38.0, THEME_MENU_W, &items);
+    }
+    y + h
 }
 
 fn confirm_view(c: &mut Cv, games: &str) -> f32 {
     let t = *c.t;
-    let mut y = 16.0;
-    y += c.para(&confirm_text(games), Font::BodyMedium, EDGE, y, WIDTH - 2.0 * EDGE, t.text) + 16.0;
-    c.footer_band(y);
-    c.buttons(
-        y,
-        &[
-            ("Cancel", "Cancel", Act::Cancel, Btn::Quiet),
-            ("Close and sign in", "Close and sign in", Act::Confirm, Btn::Primary),
-        ],
-    );
-    y + FOOT_H
+    let text = confirm_text(games);
+    let tw = WIDTH - TEXT_X - EDGE;
+    let th = c.measure(&text, Font::Title, tw).1;
+    let h = (th + 34.0).max(52.0);
+    c.mark(LEAD_X, h / 2.0, 16.0, t.muted, false);
+    c.para(&text, Font::Title, TEXT_X, (h - th) / 2.0, tw, t.text);
+    c.footer_band(h);
+    c.buttons(h, &[("Cancel", Act::Cancel, Btn::Quiet), ("Close and sign in", Act::Confirm, Btn::Danger)]);
+    h + FOOT_H
 }
 
 fn form_view(c: &mut Cv, ui: &Ui, f: &Form) -> f32 {
     let t = *c.t;
-    let mut y = c.back_row(if f.editing.is_some() { "Edit account" } else { "Add account" });
-    for i in 0..FIELD_NAMES.len() {
+    let mut y = c.back_row(if f.editing.is_some() { "Edit account" } else { "Add account" }) + 6.0;
+    for (i, shown) in FIELD_NAMES.iter().enumerate() {
+        // Screen readers hear "New password" when editing; the label stays short.
         let label = field_name(i, f.editing.is_some());
-        y += c.field_label(label, y);
-        let r = rect(EDGE, y, WIDTH - 2.0 * EDGE, FIELD_H);
-        c.fill(r, 9.0, t.track, 1.0);
-        // A soft ring outside a crisp edge, like the focus ring on a web input. On Tab it fades
-        // out of one box as it fades into the next.
-        let ring = c.motion.fade_for(
-            K_FOCUS + i as u32,
-            if ui.focused_field() == Some(i) { 1.0 } else { 0.0 },
-            c.now,
-            HOVER_S,
-        );
-        if let (Some(p), true) = (c.p, ring > 0.0) {
-            p.stroke(
-                rect(r.left - 3.0, r.top - 3.0, r.right - r.left + 6.0, r.bottom - r.top + 6.0),
-                12.0,
-                t.accent,
-                0.28 * ring,
-                3.0,
-            );
-            p.stroke(r, 9.0, t.accent_text, ring, 1.0);
+        if i > 0 {
+            y += 14.0;
         }
+        c.line(shown, Font::Label, rect(EDGE, y, WIDTH - 2.0 * EDGE, 16.0), t.muted, Align::Left);
+        y += 16.0 + 6.0;
+        let r = rect(EDGE, y, WIDTH - 2.0 * EDGE, FIELD_H);
+        c.fill(r, 8.0, t.field, 1.0);
+        // Focused, an accent edge with a soft ring outside it. On Tab it fades out of one box as
+        // it fades into the next.
+        let ring = c.fade(K_FOCUS + i as u32, ui.focused_field() == Some(i), HOVER_S);
+        c.outline(r, 8.0, t.field_line.mix(t.accent, ring), 1.0);
+        c.stroke(inset(r, -1.5), 9.5, t.accent, (if t.dark { 0.18 } else { 0.14 }) * ring, 3.0);
         // The native boxes appear once the form has slid in; until then their text is drawn here,
         // up to the frame they replace it, so the text never blinks out or shifts.
         if !c.fields_shown && i < 2 {
@@ -1417,23 +1564,30 @@ fn form_view(c: &mut Cv, ui: &Ui, f: &Form) -> f32 {
             let text = rect(r.left + 11.0, r.top, r.right - r.left - 23.0, FIELD_H);
             c.line(&ui.field_text[i], Font::Body, text, t.text, Align::Left);
         }
-        c.control(r, Act::Field(i), || label.to_string(), ControlKind::Field, true, None);
-        y += FIELD_H + 10.0;
+        // Editing, faint bullets stand for the saved password until the box gets focus or text
+        // (the native box's cue banner, drawn here while that box is hidden).
+        if !c.fields_shown && i == PASSWORD_FIELD && f.editing.is_some() {
+            let text = rect(r.left + 11.0, r.top, r.right - r.left - 23.0, FIELD_H);
+            c.line(SAVED_PASSWORD, Font::Body, text, t.faint, Align::Left);
+        }
+        c.control(r, 8.0, Act::Field(i), || label.to_string(), ControlKind::Field, true, None);
+        y += FIELD_H;
     }
     if let Some(e) = &f.error {
-        y += c.para(e, Font::Small, EDGE, y - 4.0, WIDTH - 2.0 * EDGE, t.bad) + 8.0;
+        y += 14.0;
+        y += c.card(EDGE, y, e, true) - 6.0;
     }
-    y += 2.0;
+    y += 18.0;
     c.footer_band(y);
     // Remove sits apart on the left; it asks for a second click before it does anything.
     if let Some(name) = &f.editing {
         let (label, spoken) = if f.remove_armed {
-            ("Click again to remove".to_string(), format!("Click again to remove \u{201C}{name}\u{201D}"))
+            ("Remove?".to_string(), format!("Click again to remove \u{201C}{name}\u{201D}"))
         } else {
             ("Remove".to_string(), format!("Remove \u{201C}{name}\u{201D}"))
         };
-        c.button(LIST_X, y, &label, spoken, Act::Remove, Btn::Danger(f.remove_armed), Some(Cv::bin));
+        c.button(8.0, y, &label, spoken, Act::Remove, Btn::Remove(f.remove_armed), Some(Cv::bin));
     }
-    c.buttons(y, &[("Cancel", "Cancel", Act::Cancel, Btn::Quiet), ("Save", "Save", Act::Save, Btn::Primary)]);
+    c.buttons(y, &[("Cancel", Act::Cancel, Btn::Quiet), ("Save", Act::Save, Btn::Raised)]);
     y + FOOT_H
 }
