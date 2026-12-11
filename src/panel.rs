@@ -21,7 +21,7 @@ const EDGE: f32 = 14.0;
 const LEAD_X: f32 = 22.0;
 const TEXT_X: f32 = 40.0;
 /// The strip along the foot of every view, and its buttons' top and height.
-const FOOT_H: f32 = 48.0;
+pub const FOOT_H: f32 = 48.0;
 const FOOT_BTN_Y: f32 = 8.0;
 const FOOT_BTN_H: f32 = 32.0;
 /// A rank's icon in an account row.

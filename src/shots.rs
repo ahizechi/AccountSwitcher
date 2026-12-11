@@ -7,11 +7,12 @@ use std::path::Path;
 use accountswitcher::rank::Rank;
 
 use windows::core::{GUID, HSTRING};
+use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 
 use crate::gfx::{Gfx, Paint, Rgb, Theme};
-use crate::panel::{Account, Act, Drag, Form, Menu, Ui, Updates, View, ROWS_TOP, WIDTH};
+use crate::panel::{Account, Act, Drag, Form, Menu, Ui, Updates, View, FOOT_H, ROWS_TOP, WIDTH};
 
 fn account(nickname: &str, username: &str) -> Account {
     Account { nickname: nickname.into(), username: username.into(), known: false, rank: None }
@@ -36,20 +37,34 @@ fn sample() -> Ui {
     ui
 }
 
-/// The panel as the window shows it, at the top of a picture at least `height` tall (clear below).
+/// The panel as the window shows it. `height`: at least this tall, the main view's footer drawn
+/// that much lower (for the README pair, so both panels are one size).
 fn render(g: &Gfx, ui: &mut Ui, t: &Theme, scale: f32, height: f32, path: &Path) -> windows::core::Result<()> {
     unsafe {
         // Sized exactly as the window is: the same layout and text measurement as drawing.
         let h = ui.render(g, None, t, 0);
-        let (bmp, rt) =
-            g.bitmap_target((WIDTH * scale).round() as u32, (h.max(height) * scale).round() as u32, scale)?;
+        let gap = if ui.view == View::Main { (height - h).max(0.0) } else { 0.0 };
+        let full = h + gap;
+        let (bmp, rt) = g.bitmap_target((WIDTH * scale).round() as u32, (full * scale).round() as u32, scale)?;
         rt.BeginDraw();
-        rt.Clear(None);
+        rt.Clear(Some(&t.bg.f(1.0)));
         let p = Paint::new(&rt, g)?;
-        p.fill(crate::gfx::rect(0.0, 0.0, WIDTH, h), 0.0, t.bg, 1.0);
-        ui.render(g, Some(&p), t, 0);
+        if gap > 0.0 {
+            // The list as drawn, then the footer again, lower down.
+            let foot = h - FOOT_H;
+            rt.PushAxisAlignedClip(&crate::gfx::rect(0.0, 0.0, WIDTH, foot), D2D1_ANTIALIAS_MODE_ALIASED);
+            ui.render(g, Some(&p), t, 0);
+            rt.PopAxisAlignedClip();
+            rt.SetTransform(&windows_numerics::Matrix3x2::translation(0.0, gap));
+            rt.PushAxisAlignedClip(&crate::gfx::rect(0.0, foot, WIDTH, FOOT_H), D2D1_ANTIALIAS_MODE_ALIASED);
+            ui.render(g, Some(&p), t, 0);
+            rt.PopAxisAlignedClip();
+            rt.SetTransform(&windows_numerics::Matrix3x2::identity());
+        } else {
+            ui.render(g, Some(&p), t, 0);
+        }
         // Outline like the DWM border on the real window.
-        p.stroke(crate::gfx::rect(0.5, 0.5, WIDTH - 1.0, h - 1.0), 8.0, t.edge, 1.0, 1.0);
+        p.stroke(crate::gfx::rect(0.5, 0.5, WIDTH - 1.0, full - 1.0), 8.0, t.edge, 1.0, 1.0);
         rt.EndDraw(None, None)?;
         save_png(&bmp, path)
     }
@@ -289,8 +304,8 @@ pub fn run(dir: &str) {
     u.focus = Some(Act::Accent(2));
     shots.push(("40-focus-swatch", u, dark, 1.0));
     // The README's pair (docs/flyout.png, docs/settings.png), at 2x so they stay sharp. A fifth
-    // account brings the main panel close to Settings' height, and both are drawn on pictures of
-    // one size (clear below the shorter panel), so the README shows them at exactly one size.
+    // account brings the main panel close to Settings' height and its footer is drawn the last few
+    // pixels lower, so the README shows both panels at exactly one size.
     let mut u = sample();
     u.accounts.push(ranked("Duo queue", "sample-duo", 18, 64));
     let mut settings = sample();
