@@ -4,6 +4,19 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-12
+
+An important update, so it installs by itself in the background.
+
+### Changed
+
+- Menus fade in as they open.
+- Unranked accounts no longer show an icon; only real ranks do.
+- The second blue accent colour is now teal. If you had picked Blue, the panel uses your Windows accent colour.
+- Shorter messages when Deceive isn't official or is already running.
+- The arrow beside the game at the bottom is easier to see, and the accent colour you're on with the keyboard is
+  easier to tell apart from the one chosen.
+
 ## [0.2.7] - 2026-12-11
 
 An important update, so it installs by itself in the background.
@@ -153,7 +166,8 @@ An important update, so it installs by itself in the background.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.4...v0.2.5
