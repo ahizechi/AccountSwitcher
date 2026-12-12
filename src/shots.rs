@@ -40,6 +40,19 @@ fn sample() -> Ui {
 /// The panel as the window shows it. `height`: at least this tall, the main view's or the form's
 /// footer drawn that much lower (for the README pictures, so all three panels are one size).
 fn render(g: &Gfx, ui: &mut Ui, t: &Theme, scale: f32, height: f32, path: &Path) -> windows::core::Result<()> {
+    render_at(g, ui, t, scale, height, 0, path)
+}
+
+/// As `render`, drawn `at` clock ticks after laying out (for a moment in the middle of motion).
+fn render_at(
+    g: &Gfx,
+    ui: &mut Ui,
+    t: &Theme,
+    scale: f32,
+    height: f32,
+    at: i64,
+    path: &Path,
+) -> windows::core::Result<()> {
     unsafe {
         // Sized exactly as the window is: the same layout and text measurement as drawing.
         let h = ui.render(g, None, t, 0);
@@ -53,15 +66,15 @@ fn render(g: &Gfx, ui: &mut Ui, t: &Theme, scale: f32, height: f32, path: &Path)
             // The list as drawn, then the footer again, lower down.
             let foot = h - FOOT_H;
             rt.PushAxisAlignedClip(&crate::gfx::rect(0.0, 0.0, WIDTH, foot), D2D1_ANTIALIAS_MODE_ALIASED);
-            ui.render(g, Some(&p), t, 0);
+            ui.render(g, Some(&p), t, at);
             rt.PopAxisAlignedClip();
             rt.SetTransform(&windows_numerics::Matrix3x2::translation(0.0, gap));
             rt.PushAxisAlignedClip(&crate::gfx::rect(0.0, foot, WIDTH, FOOT_H), D2D1_ANTIALIAS_MODE_ALIASED);
-            ui.render(g, Some(&p), t, 0);
+            ui.render(g, Some(&p), t, at);
             rt.PopAxisAlignedClip();
             rt.SetTransform(&windows_numerics::Matrix3x2::identity());
         } else {
-            ui.render(g, Some(&p), t, 0);
+            ui.render(g, Some(&p), t, at);
         }
         // Outline like the DWM border on the real window.
         p.stroke(crate::gfx::rect(0.5, 0.5, WIDTH - 1.0, full - 1.0), 8.0, t.edge, 1.0, 1.0);
@@ -230,7 +243,7 @@ pub fn run(dir: &str) {
     u.error = Some(accountswitcher::deceive::NOT_DECEIVE.into());
     shots.push(("20-main-not-deceive", u, dark, 1.0));
     let mut u = chosen(sample());
-    u.error = Some("Deceive is running, and switching would show you online. Tick Deceive, or close it first.".into());
+    u.error = Some("Deceive is running, so switching would show you online. Tick Deceive or close it.".into());
     shots.push(("21-main-deceive-running", u, dark, 1.0));
     let mut u = chosen(sample());
     u.deceive = true;
@@ -327,6 +340,15 @@ pub fn run(dir: &str) {
             Ok(()) => log.push_str(&format!("{name}: ok\n")),
             Err(e) => log.push_str(&format!("{name}: {e}\n")),
         }
+    }
+    // The launch menu 30 ms into opening: partly faded in and still a little low.
+    let mut u = sample();
+    u.menu = Some(Menu::Launch);
+    u.motion.freq = 1000;
+    u.motion.enabled = true;
+    match render_at(&g, &mut u, &dark, 2.0, 0.0, 30, &dir.join("43-launch-menu-opening-200pct.png")) {
+        Ok(()) => log.push_str("43-launch-menu-opening-200pct: ok\n"),
+        Err(e) => log.push_str(&format!("43-launch-menu-opening-200pct: {e}\n")),
     }
     match render_tray(&g, &dir.join("14-tray-glyph.png")) {
         Ok(()) => log.push_str("14-tray-glyph: ok\n"),

@@ -229,7 +229,8 @@ pub const APPEARANCES: [&str; 3] = ["System", "Light", "Dark"];
 /// Accent choices: Windows' own accent, or a fixed colour.
 pub const ACCENTS: [(&str, Option<u32>); 6] = [
     ("System", None),
-    ("Blue", Some(0x3B82F6)),
+    // Not blue: Windows' own accent, the first choice, usually is.
+    ("Teal", Some(0x14B8A6)),
     ("Violet", Some(0x8B5CF6)),
     ("Rose", Some(0xF43F5E)),
     ("Amber", Some(0xF59E0B)),
@@ -268,6 +269,10 @@ const HOVER_S: f64 = 0.1;
 pub const PAGE_S: f64 = 0.22;
 /// How far a new view slides in from.
 const PAGE_SHIFT: f32 = 10.0;
+/// A menu opening: a short fade and a small rise from the control it opens from. Closing is
+/// instant (the launch menu can make the panel taller, and that room goes with it).
+const MENU_S: f64 = 0.12;
+const MENU_RISE: f32 = 4.0;
 
 impl Motion {
     fn elapsed(&self, tw: &Tween, now: i64) -> f64 {
@@ -430,6 +435,8 @@ pub struct Ui {
     pub motion: Motion,
     /// The kind of view last laid out: a different one slides in from the side it lies on.
     pub shown_page: Page,
+    /// The menu last laid out: a newly opened one fades in.
+    shown_menu: Option<Menu>,
     /// +1 when the new view slides in from the right (going deeper), -1 from the left (back).
     page_dir: f32,
     /// The nickname and username boxes' text, drawn while the form slides in (the native boxes
@@ -492,6 +499,7 @@ impl Ui {
             pressed: None,
             motion: Motion::default(),
             shown_page: Page::Main,
+            shown_menu: None,
             page_dir: 1.0,
             field_text: [String::new(), String::new()],
             fields_shown: false,
@@ -530,6 +538,7 @@ impl Ui {
     pub fn settle(&mut self) {
         self.motion.reset();
         self.shown_page = self.view.page();
+        self.shown_menu = self.menu;
     }
 
     /// True while a new view is sliding in.
@@ -653,6 +662,12 @@ impl Ui {
             self.motion.start_fade(K_PAGE, 0.0, 1.0, now, PAGE_S);
             self.shown_page = self.view.page();
         }
+        if p.is_none() && self.menu != self.shown_menu {
+            if self.menu.is_some() {
+                self.motion.start_fade(K_MENU, 0.0, 1.0, now, MENU_S);
+            }
+            self.shown_menu = self.menu;
+        }
         let page = self.motion.fade_for(K_PAGE, 1.0, now, PAGE_S);
         // The slide is movement; with animation effects off the view only fades in.
         let shift = if self.motion.enabled { self.page_dir * PAGE_SHIFT * (1.0 - page) } else { 0.0 };
@@ -702,7 +717,13 @@ impl Ui {
                 if let Some(c) =
                     self.controls.iter().find(|c| Some(c.action) == self.focus && c.kind != ControlKind::Field)
                 {
-                    p.stroke(inset(c.area, 1.0), (c.radius - 1.0).max(0.0), t.accent_text, 1.0, 2.0);
+                    if matches!(c.action, Act::Accent(_)) {
+                        // A swatch's chosen ring is coloured, so focus is a neutral ring outside it
+                        // and never reads as a second choice.
+                        p.stroke(inset(c.area, -1.0), c.radius + 1.0, t.text, 0.9, 1.5);
+                    } else {
+                        p.stroke(inset(c.area, 1.0), (c.radius - 1.0).max(0.0), t.accent_text, 1.0, 2.0);
+                    }
                 }
             }
             if let Some(m) = saved {
@@ -730,6 +751,8 @@ pub enum Anim {
     Startup = 11,
     Usernames = 12,
     Deceive = 13,
+    /// A menu fading and rising in as it opens.
+    Menu = 14,
     /// Focus ring of text box n: this plus n.
     Focus = 20,
     /// An account row's highlight, and its handles taking the rank's place: this plus its index.
@@ -748,6 +771,7 @@ pub enum Anim {
 }
 
 const K_PAGE: u32 = Anim::Page as u32;
+const K_MENU: u32 = Anim::Menu as u32;
 const K_HOVER: u32 = Anim::Hover as u32;
 const K_FOCUS: u32 = Anim::Focus as u32;
 const K_ROW_HOT: u32 = Anim::RowHot as u32;
@@ -1000,15 +1024,10 @@ impl Cv<'_, '_> {
             self.line(&line2, Font::Small, rect(TEXT_X, top + 19.0, room, 16.0), c2, Align::Left);
         }
         // The rank's icon, alone at the row's end, on the column of the drag handle that replaces it
-        // (and of the footer's Settings button); unranked stays in the background.
-        if let (Some(r), Some(p)) = (a.rank.filter(|r| Gfx::has_rank_icon(r.tier)), self.p) {
-            let ink = if busy && !signing_in {
-                0.35
-            } else if r.tier == 0 {
-                0.55
-            } else {
-                1.0
-            };
+        // (and of the footer's Settings button). Unranked shows nothing, like a rank not read yet;
+        // a screen reader still hears "Unranked".
+        if let (Some(r), Some(p)) = (a.rank.filter(|r| r.tier != 0 && Gfx::has_rank_icon(r.tier)), self.p) {
+            let ink = if busy && !signing_in { 0.35 } else { 1.0 };
             let x = center(grip).0 - RANK_ICON / 2.0;
             if tools < 1.0 {
                 p.rank_icon(r.tier, x, mid - RANK_ICON / 2.0, RANK_ICON, ink * (1.0 - tools));
@@ -1095,17 +1114,18 @@ impl Cv<'_, '_> {
             // In the footer (it opens upward): quiet text with a small chevron, a highlight only
             // under the pointer or while its menu is open.
             let tw = self.measure(value, Font::Body, 200.0).0.ceil();
-            let w = 8.0 + tw + 4.0 + 10.0 + 6.0;
+            let w = 8.0 + tw + 4.0 + 12.0 + 6.0;
             let r = rect(right - w, top, w, h);
             self.fill(r, 8.0, t.hover, k);
             self.line(value, Font::Body, rect(r.left + 8.0, top, tw + 4.0, h), soft(&t).mix(t.text, k), Align::Left);
+            // Small and faint, but drawn at the weight of the panel's other icons (about 1.4 px).
             self.icon(
-                r.right - 6.0 - 5.0,
+                r.right - 6.0 - 6.0,
                 top + h / 2.0,
-                10.0,
+                12.0,
                 &[(4.5, 9.5), (8.0, 6.0), (11.5, 9.5)],
                 t.faint.mix(t.muted, k),
-                1.8,
+                1.9,
             );
             r
         } else {
@@ -1126,7 +1146,23 @@ impl Cv<'_, '_> {
     /// A menu over the panel, its top-left corner at `x`, `y`. Each item is its label, spoken
     /// name, action and whether it is the one chosen (ticked). Drawn last, so it lies over
     /// everything.
-    fn menu(&mut self, x: f32, y: f32, w: f32, items: &[(&str, String, Act, bool)]) {
+    /// A menu at (`x`, `y`). It rises in from `from` px away (toward the control it opens from).
+    fn menu(&mut self, x: f32, y: f32, w: f32, from: f32, items: &[(&str, String, Act, bool)]) {
+        let k = self.motion.fade_for(K_MENU, 1.0, self.now, MENU_S);
+        // The movement goes with animation effects; the fade stays. Only the drawing moves: the
+        // items are hit-tested where they come to rest.
+        let y = if self.p.is_some() && self.motion.enabled { y + from * (1.0 - k) } else { y };
+        let fading = self.p.filter(|_| k < 1.0);
+        if let Some(p) = fading {
+            p.push_opacity(k);
+        }
+        self.menu_items(x, y, w, items);
+        if let Some(p) = fading {
+            p.pop_opacity();
+        }
+    }
+
+    fn menu_items(&mut self, x: f32, y: f32, w: f32, items: &[(&str, String, Act, bool)]) {
         let t = *self.t;
         let r = rect(x, y, w, menu_height(items.len()));
         self.float_shadow(r, 10.0, 12.0);
@@ -1476,7 +1512,7 @@ fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
     }
     let (h, picker) = c.main_footer(y, ui);
     if open {
-        c.menu(picker.right - LAUNCH_MENU_W, y - 2.0 - mh, LAUNCH_MENU_W, &items);
+        c.menu(picker.right - LAUNCH_MENU_W, y - 2.0 - mh, LAUNCH_MENU_W, MENU_RISE, &items);
     }
     y + h
 }
@@ -1527,7 +1563,7 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
             .enumerate()
             .map(|(i, n)| (*n, format!("Theme: {n}"), Act::Appearance(i), ui.appearance == i))
             .collect();
-        c.menu(pill.right - THEME_MENU_W, theme_y + 38.0, THEME_MENU_W, &items);
+        c.menu(pill.right - THEME_MENU_W, theme_y + 38.0, THEME_MENU_W, -MENU_RISE, &items);
     }
     y + h
 }

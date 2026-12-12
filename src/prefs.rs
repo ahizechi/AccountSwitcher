@@ -31,7 +31,8 @@ pub const DECEIVE_PATH: &str = "DeceivePath";
 pub const DECEIVE_SHA256: &str = "DeceiveSha256";
 /// The panel's colours: "light", "dark", or anything else (usually absent) to follow Windows.
 pub const APPEARANCE: &str = "Appearance";
-/// The accent colour's name ("blue", "violet", ...), or absent for Windows' accent.
+/// The accent colour's name ("teal", "violet", ...), or absent for Windows' accent. A name no longer
+/// offered (0.2.7's "blue") means Windows' accent.
 pub const ACCENT: &str = "Accent";
 /// Set once the tray icon has been moved out of the overflow area (first run only).
 pub const TRAY_PROMOTED: &str = "TrayPromoted";

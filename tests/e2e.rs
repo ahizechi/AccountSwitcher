@@ -1167,8 +1167,11 @@ fn turning_deceive_on_accepts_only_an_official_deceive() {
     assert!(!h.deceive_on());
     assert_eq!(h.setting("UseDeceive"), None);
 
-    let refused =
-        [(&notes, "isn't Deceive"), (&impostor, "isn't Deceive"), (&altered, "isn't an official Deceive release")];
+    let refused = [
+        (&notes, "isn't Deceive"),
+        (&impostor, "isn't Deceive"),
+        (&altered, "Not an official Deceive, or too old to check. Get the latest from GitHub and choose it."),
+    ];
     for (wrong, says) in refused {
         h.choose_deceive(wrong);
         assert!(wait(10, || h.panel_open() && h.status().contains(says)), "{}: {:?}", wrong.display(), h.status());
@@ -1355,7 +1358,7 @@ fn a_deceive_started_by_hand_stops_a_switch_that_would_show_the_player_online() 
         if !h.panel_open() {
             h.reopen();
         }
-        h.status().contains("Deceive is running")
+        h.status().contains("Deceive is running, so switching would show you online. Tick Deceive or close it.")
     });
     assert!(reported, "status: {:?}", h.status());
     assert!(!deceive.wait(Duration::ZERO), "Deceive was closed");
@@ -1375,7 +1378,7 @@ fn a_deceive_started_by_hand_stops_a_switch_that_would_show_the_player_online() 
         if !h.panel_open() {
             h.reopen();
         }
-        h.status().contains("Deceive is running")
+        h.status().contains("Deceive is running, so switching would show you online. Tick Deceive or close it.")
     });
     assert!(reported, "status: {:?}", h.status());
     assert!(!deceive.wait(Duration::ZERO), "Deceive was closed");

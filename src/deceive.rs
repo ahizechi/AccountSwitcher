@@ -27,8 +27,7 @@ const MAX_EXE: u64 = 64 * 1024 * 1024;
 
 pub const NOT_DECEIVE: &str = "That isn't Deceive. Choose Deceive.exe.";
 pub const NOT_OFFICIAL: &str =
-    "That isn't an official Deceive release, or it's too old to check. Download the latest Deceive from its GitHub \
-    page and choose that.";
+    "Not an official Deceive, or too old to check. Get the latest from GitHub and choose it.";
 pub const OFFLINE: &str = "Couldn't check Deceive with GitHub. Check your internet connection, or try again later.";
 pub const NOT_SAVED: &str = "Couldn't keep a copy of Deceive. Try again.";
 

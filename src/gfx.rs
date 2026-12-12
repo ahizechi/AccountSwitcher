@@ -25,7 +25,7 @@ macro_rules! rank_icons {
 
 /// Riot's VALORANT rank icons (64 px PNGs) by tier number; 1 and 2 are unused tiers. Riot's
 /// artwork, not covered by this project's licence: see assets/ranks/NOTICE.md.
-static RANK_ICONS: &[(u32, &[u8])] = rank_icons!(0 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27);
+static RANK_ICONS: &[(u32, &[u8])] = rank_icons!(3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27);
 
 /// Rank icons made for one render target, at the pixel sizes asked for so far. A bitmap belongs
 /// to the target that made it, so a new target starts afresh.
@@ -704,6 +704,24 @@ impl<'a> Paint<'a> {
     fn color(&self, c: Rgb, a: f32) -> &ID2D1SolidColorBrush {
         unsafe { self.brush.SetColor(&c.f(a)) };
         &self.brush
+    }
+
+    /// Draws what follows at `opacity`, until `pop_opacity`.
+    pub fn push_opacity(&self, opacity: f32) {
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: windows_numerics::Matrix3x2::identity(),
+            opacity,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe { self.rt.PushLayer(&params, None) };
+    }
+
+    pub fn pop_opacity(&self) {
+        unsafe { self.rt.PopLayer() };
     }
 
     /// Rank `tier`'s icon in a `size` square at (`x`, `y`), at `opacity`.

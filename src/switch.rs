@@ -125,9 +125,7 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
         }
         _ => {
             if other_deceive_running(deceive.map(|d| d.exe.as_path())) {
-                return Err("Deceive is running, and switching would show you online. Tick Deceive, or close it \
-                    first."
-                    .into());
+                return Err("Deceive is running, so switching would show you online. Tick Deceive or close it.".into());
             }
             None
         }
