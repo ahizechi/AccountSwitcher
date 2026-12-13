@@ -1309,6 +1309,9 @@ fn main() {
         APP.with(|c| *c.borrow_mut() = Some(app));
         with(tray::add);
         tray::first_run_setup(main);
+        if install::is_installed() {
+            install::add_to_start_menu();
+        }
         if updating::offered() {
             updating::schedule(main);
         }

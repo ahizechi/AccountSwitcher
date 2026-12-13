@@ -2243,6 +2243,8 @@ fn a_downloaded_copy_installs_itself() {
     }
     let dir = h.root.join("install");
     h.set_env("ACCOUNTSWITCHER_INSTALL_DIR", &dir.display().to_string());
+    let start_menu = h.root.join("Start Menu");
+    h.set_env("ACCOUNTSWITCHER_START_MENU", &start_menu.display().to_string());
     let first = h.spawn(&download, &[]);
     assert!(first.wait(Duration::from_secs(20)), "the downloaded copy kept running");
     assert_eq!(first.exit_code(), Some(0));
@@ -2253,7 +2255,29 @@ fn a_downloaded_copy_installs_itself() {
         pid.is_some()
     }));
     assert_eq!(std::fs::read(&exe).unwrap(), std::fs::read(APP).unwrap());
+    // Windows search finds it in the Start menu, and opening it from there shows the panel.
+    let link = start_menu.join("AccountSwitcher.lnk");
+    assert!(wait(10, || link.exists()), "no Start menu shortcut");
+    let (target, args) = shortcut(&link);
+    assert!(target.eq_ignore_ascii_case(&exe.display().to_string()), "{target}");
+    assert_eq!(args, "--open");
     assert!(h.quit_copy(pid.unwrap()));
+}
+
+/// A shortcut's target and arguments.
+fn shortcut(link: &Path) -> (String, String) {
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        sl.cast::<IPersistFile>().unwrap().Load(&HSTRING::from(link.as_os_str()), STGM_READ).unwrap();
+        let (mut target, mut args) = ([0u16; 520], [0u16; 520]);
+        sl.GetPath(&mut target, std::ptr::null_mut(), 0).unwrap();
+        sl.GetArguments(&mut args).unwrap();
+        let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+        (text(&target), text(&args))
+    }
 }
 
 #[test]

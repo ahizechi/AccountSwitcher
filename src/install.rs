@@ -7,6 +7,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use windows::core::{w, Interface, HSTRING};
+use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+
 use crate::{procs, profile, update};
 
 pub const EXE_NAME: &str = "accountswitcher.exe";
@@ -60,6 +64,31 @@ pub fn clean_up() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
+/// Puts AccountSwitcher in the Start menu, so Windows search finds it after Quit. Opening it from
+/// there shows the panel. Called by the installed copy on every start, so a removed shortcut comes
+/// back; COM must be initialised.
+pub fn add_to_start_menu() {
+    let (Some(target), Some(dir)) = (exe(), profile::start_menu_dir()) else { return };
+    let link = dir.join("AccountSwitcher.lnk");
+    if link.exists() || std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    unsafe {
+        let Ok(shortcut) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else {
+            return;
+        };
+        let _ = shortcut.SetPath(&HSTRING::from(target.as_os_str()));
+        let _ = shortcut.SetArguments(w!("--open"));
+        if let Some(folder) = target.parent() {
+            let _ = shortcut.SetWorkingDirectory(&HSTRING::from(folder.as_os_str()));
+        }
+        let _ = shortcut.SetDescription(w!("Switch Riot accounts"));
+        if let Ok(file) = shortcut.cast::<IPersistFile>() {
+            let _ = file.Save(&HSTRING::from(link.as_os_str()), true);
         }
     }
 }

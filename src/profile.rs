@@ -108,6 +108,15 @@ pub fn install_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Programs").join("AccountSwitcher"))
 }
 
+/// The Start menu's programs folder: `%APPDATA%\Microsoft\Windows\Start Menu\Programs`. A test
+/// profile has only its own test folder, or none.
+pub fn start_menu_dir() -> Option<PathBuf> {
+    if name().is_some() {
+        return test_dir("ACCOUNTSWITCHER_START_MENU");
+    }
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs"))
+}
+
 /// The app's own files: `%LOCALAPPDATA%\AccountSwitcher`, which only the user (and the PC's
 /// administrators) can change. A test profile has only its own test folder, or none.
 pub fn data_dir() -> Option<PathBuf> {
