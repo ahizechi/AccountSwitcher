@@ -4,6 +4,15 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-13
+
+An important update, so it installs by itself in the background.
+
+### Added
+
+- AccountSwitcher is now in the Start menu, so you can find it in Windows search after quitting it. Opening it
+  from there shows the panel.
+
 ## [0.2.8] - 2026-12-12
 
 An important update, so it installs by itself in the background.
@@ -166,7 +175,8 @@ An important update, so it installs by itself in the background.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.8...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.9...HEAD
+[0.2.9]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.5...v0.2.6
