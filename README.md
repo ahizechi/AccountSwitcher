@@ -8,7 +8,7 @@ Save your Riot accounts once, then pick one from the taskbar. AccountSwitcher cl
 Client and signs you in, so you don't have to type a username and password again. It can also start VALORANT,
 League of Legends or Teamfight Tactics for you once you're in.
 
-https://github.com/user-attachments/assets/7ab62c47-cfc1-4ce7-9d62-49b939135d82
+https://github.com/user-attachments/assets/e08e2393-5681-455a-ad2d-a1f6729e2a02
 
 <p>
   <img src="docs/flyout.png" height="300" alt="The AccountSwitcher panel: five saved accounts with the last used one marked by a green dot, each with its username, RR and VALORANT rank icon; Add account; and along the foot Deceive (a tick box), what opens after sign-in (Valorant) and Settings">
