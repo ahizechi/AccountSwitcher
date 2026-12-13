@@ -2,7 +2,7 @@
 //! input validation.
 
 use crate::creds::{Secret, Store};
-use crate::{prefs, rank};
+use crate::{prefs, rank, riot};
 
 pub const MAX_NICKNAME: usize = 40;
 /// Credential Manager allows 513 characters; Riot usernames are far shorter.
@@ -113,11 +113,49 @@ fn renamed_in_order(order: &str, old: &str, new: &str) -> String {
     order_text(order.lines().map(|l| if same(l, old) { new } else { l }))
 }
 
+/// The game tags an account can carry: the short labels of `riot::LAUNCH_TARGETS` ("VAL").
+pub fn tag_names() -> impl Iterator<Item = &'static str> {
+    riot::LAUNCH_TARGETS.iter().map(|g| g.0)
+}
+
+/// `tags` as kept: known tags only, once each, in the games' order.
+fn known_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let tags: Vec<&str> = tags.into_iter().collect();
+    tag_names().filter(|n| tags.iter().any(|t| t.eq_ignore_ascii_case(n))).map(String::from).collect()
+}
+
+/// The tags `text` (`prefs::ACCOUNT_TAGS`) gives the account `name`.
+fn tags_in(text: &str, name: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(n, _)| same(n, name))
+        .map(|(_, t)| known_tags(t.split(' ')))
+        .unwrap_or_default()
+}
+
+/// `text` with no line for `old` or `new`, then `new` given `tags` (none: no line).
+fn with_tags(text: &str, old: &str, new: &str, tags: &[String]) -> String {
+    let keep = text.lines().filter(|l| l.split_once('\t').is_some_and(|(n, _)| !same(n, old) && !same(n, new)));
+    let tags = known_tags(tags.iter().map(String::as_str));
+    let line = (!tags.is_empty()).then(|| format!("{new}\t{}", tags.join(" ")));
+    keep.map(str::to_string).chain(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Gives `new` (once called `old`) these tags.
+fn set_tags(old: &str, new: &str, tags: &[String]) {
+    let text = prefs::get_string(prefs::ACCOUNT_TAGS).unwrap_or_default();
+    let changed = with_tags(&text, old, new, tags);
+    if changed != text {
+        prefs::set_string(prefs::ACCOUNT_TAGS, &changed);
+    }
+}
+
 // ---- Saved accounts ---------------------------------------------------------------------------
 //
-// A saved account lives in four places: its credential (nickname, username, password), its place
-// in `AccountOrder`, `LastAccount` when it was the last one signed in to, and its player id and
-// rank under `Ranks`. Only these functions change them, so the four stay in step, and they all
+// A saved account lives in five places: its credential (nickname, username, password), its place
+// in `AccountOrder`, its game tags in `AccountTags`, `LastAccount` when it was the last one signed
+// in to, and its player id and rank under `Ranks`. Only these functions change them, so the five
+// stay in step, and they all
 // match nicknames the one way Credential Manager does: ignoring case.
 
 /// Whether two nicknames name the same account.
@@ -129,16 +167,24 @@ pub fn same(a: &str, b: &str) -> bool {
 pub struct Saved {
     pub nickname: String,
     pub username: String,
+    /// The games it is for (`tag_names`); none shows it for every game.
+    pub tags: Vec<String>,
     /// Its player id, and its rank once one was read.
     pub record: Option<rank::Record>,
 }
 
 /// Every saved account, in the player's order, and the nickname of the one last signed in to.
 pub fn list(store: &Store) -> (Vec<Saved>, Option<String>) {
+    let tags = prefs::get_string(prefs::ACCOUNT_TAGS).unwrap_or_default();
     let saved: Vec<Saved> = store
         .list()
         .into_iter()
-        .map(|a| Saved { record: rank::load(&a.nickname), nickname: a.nickname, username: a.username })
+        .map(|a| Saved {
+            record: rank::load(&a.nickname),
+            tags: tags_in(&tags, &a.nickname),
+            nickname: a.nickname,
+            username: a.username,
+        })
         .collect();
     let order = prefs::get_string(prefs::ACCOUNT_ORDER).unwrap_or_default();
     let saved = ordered(saved, &order, |a| &a.nickname);
@@ -147,19 +193,28 @@ pub fn list(store: &Store) -> (Vec<Saved>, Option<String>) {
     (saved, last)
 }
 
-/// Saves a new account. Nothing is known about it yet.
-pub fn add(store: &Store, nickname: &str, username: &str, password: &Secret) -> Result<(), String> {
+/// Saves a new account with its game tags. Nothing else is known about it yet.
+pub fn add(store: &Store, nickname: &str, username: &str, password: &Secret, tags: &[String]) -> Result<(), String> {
     store.save(nickname, username, password)?;
     rank::forget(nickname);
+    set_tags(nickname, nickname, tags);
     Ok(())
 }
 
-/// Changes an account: `old` becomes `nickname`, keeping its place and its last-used mark.
-/// `password` None keeps the saved one. Its player id and rank go with it, unless it now signs in
-/// to another Riot account.
-pub fn edit(store: &Store, old: &str, nickname: &str, username: &str, password: Option<&Secret>) -> Result<(), String> {
+/// Changes an account: `old` becomes `nickname` with these game tags, keeping its place and its
+/// last-used mark. `password` None keeps the saved one. Its player id and rank go with it, unless
+/// it now signs in to another Riot account.
+pub fn edit(
+    store: &Store,
+    old: &str,
+    nickname: &str,
+    username: &str,
+    password: Option<&Secret>,
+    tags: &[String],
+) -> Result<(), String> {
     let was = store.username(old);
     store.update(old, nickname, username, password)?;
+    set_tags(old, nickname, tags);
     if prefs::get_string(prefs::LAST_ACCOUNT).is_some_and(|l| same(&l, old)) {
         prefs::set_string(prefs::LAST_ACCOUNT, nickname);
     }
@@ -184,6 +239,7 @@ pub fn remove(store: &Store, nickname: &str) -> Result<(), String> {
     if let Some(order) = prefs::get_string(prefs::ACCOUNT_ORDER) {
         prefs::set_string(prefs::ACCOUNT_ORDER, &removed_from_order(&order, nickname));
     }
+    set_tags(nickname, nickname, &[]);
     rank::forget(nickname);
     Ok(())
 }

@@ -30,6 +30,10 @@ const RANK_ICON: f32 = 18.0;
 const SET_ROW_H: f32 = 40.0;
 /// An item of a menu.
 const MENU_ITEM_H: f32 = 32.0;
+/// A game tag in the form.
+const TAG_H: f32 = 30.0;
+/// The line that stands in for the list when no account is tagged for the chosen game.
+const EMPTY_H: f32 = 36.0;
 
 /// How a footer button looks.
 #[derive(Clone, Copy, PartialEq)]
@@ -78,6 +82,8 @@ pub enum Act {
     Remove,
     /// The text box at this index of the form (nickname, username, password).
     Field(usize),
+    /// The form's tag for the game at this index of `riot::LAUNCH_TARGETS`: on or off.
+    Tag(usize),
     /// The version in Settings' footer: checks for an update now (and installs it).
     CheckUpdates,
     /// Opens or closes the menu of what to open after sign-in.
@@ -95,6 +101,7 @@ impl Act {
             Act::Grip(i) => 30_000 + i as i32,
             Act::Launch(i) => 1_000 + i as i32,
             Act::Field(i) => 100 + i as i32,
+            Act::Tag(i) => 400 + i as i32,
             Act::Appearance(i) => 200 + i as i32,
             Act::Accent(i) => 300 + i as i32,
             Act::Add => 1,
@@ -183,6 +190,8 @@ pub struct Form {
     pub error: Option<String>,
     /// "Remove" was pressed once; the next press removes the account.
     pub remove_armed: bool,
+    /// The games the account is tagged for (short labels of `riot::LAUNCH_TARGETS`).
+    pub tags: Vec<String>,
 }
 
 /// The form's text boxes. Editing, the third is a new password (left empty, the saved one stays).
@@ -210,6 +219,8 @@ pub struct Account {
     pub known: bool,
     /// Its rank when last read.
     pub rank: Option<Rank>,
+    /// The games it is tagged for; none shows it whatever game is chosen.
+    pub tags: Vec<String>,
 }
 
 /// The updater as Settings shows it.
@@ -454,12 +465,31 @@ pub struct Ui {
 }
 
 impl Ui {
-    /// An account row's height: two lines when any row has a second (a username, RR or
+    /// The tag of the game chosen to open after sign-in, which narrows the list to accounts
+    /// tagged for it; None (the Riot Client alone) lists every account.
+    pub fn filter_tag(&self) -> Option<&'static str> {
+        LAUNCH_TARGETS.iter().find(|g| self.launch.as_deref() == Some(g.2)).map(|g| g.0)
+    }
+
+    /// The indexes of `accounts` the list shows, in order: those tagged for the chosen game and
+    /// those with no tags.
+    pub fn shown(&self) -> Vec<usize> {
+        let tag = self.filter_tag();
+        let fits = |a: &Account| tag.is_none_or(|t| a.tags.is_empty() || a.tags.iter().any(|x| x == t));
+        self.accounts.iter().enumerate().filter(|(_, a)| fits(a)).map(|(i, _)| i).collect()
+    }
+
+    /// The account at index `i` of `accounts`, as the list's row number (None: not shown).
+    pub fn slot_of(&self, i: usize) -> Option<usize> {
+        self.shown().iter().position(|&s| s == i)
+    }
+
+    /// An account row's height: two lines when any shown row has a second (a username, RR or
     /// "Signing in…"), so every row has the same height.
     pub fn row_h(&self) -> f32 {
         let second = self.show_usernames
             || self.busy.is_some()
-            || self.accounts.iter().any(|a| a.rank.and_then(|r| r.rr_label()).is_some());
+            || self.shown().iter().any(|&i| self.accounts[i].rank.and_then(|r| r.rr_label()).is_some());
         if second {
             50.0
         } else {
@@ -587,26 +617,28 @@ impl Ui {
         self.reveal_focus();
     }
 
-    /// Where the dragged account would land: an index of `accounts`.
+    /// Where the dragged account would land: the index in `accounts` of the shown account whose
+    /// place it takes.
     pub fn drag_target(&self) -> Option<usize> {
         let d = self.drag?;
-        let last = self.accounts.len().checked_sub(1)?;
+        let shown = self.shown();
+        let last = shown.len().checked_sub(1)?;
         let slot = ((d.y - d.grab - ROWS_TOP) / self.row_pitch()).round().max(0.0) as usize;
-        Some(slot.min(last))
+        Some(shown[slot.min(last)])
     }
 
     /// The top of the dragged row as drawn: under the pointer, kept within the list.
     pub fn drag_top(&self) -> Option<f32> {
         let d = self.drag?;
-        let last = self.accounts.len().checked_sub(1)? as f32;
+        let last = self.shown().len().checked_sub(1)? as f32;
         Some((d.y - d.grab).clamp(ROWS_TOP, ROWS_TOP + last * self.row_pitch()))
     }
 
     /// Lets the account at `index` glide from `from_top` to its own place (after a drop).
     pub fn land_row(&mut self, index: usize, from_top: f32, now: i64) {
-        if let Some(a) = self.accounts.get(index) {
+        if let (Some(a), Some(slot)) = (self.accounts.get(index), self.slot_of(index)) {
             let key = row_key(&a.nickname);
-            self.motion.start(key, from_top, ROWS_TOP + index as f32 * self.row_pitch(), now, MOTION_S);
+            self.motion.start(key, from_top, ROWS_TOP + slot as f32 * self.row_pitch(), now, MOTION_S);
         }
     }
 
@@ -717,9 +749,9 @@ impl Ui {
                 if let Some(c) =
                     self.controls.iter().find(|c| Some(c.action) == self.focus && c.kind != ControlKind::Field)
                 {
-                    if matches!(c.action, Act::Accent(_)) {
-                        // A swatch's chosen ring is coloured, so focus is a neutral ring outside it
-                        // and never reads as a second choice.
+                    if matches!(c.action, Act::Accent(_) | Act::Tag(_)) {
+                        // A chosen swatch or tag is drawn in the accent, so focus is a neutral ring
+                        // outside it and never reads as a second choice.
                         p.stroke(inset(c.area, -1.0), c.radius + 1.0, t.text, 0.9, 1.5);
                     } else {
                         p.stroke(inset(c.area, 1.0), (c.radius - 1.0).max(0.0), t.accent_text, 1.0, 2.0);
@@ -755,6 +787,8 @@ pub enum Anim {
     Menu = 14,
     /// Focus ring of text box n: this plus n.
     Focus = 20,
+    /// The form's tag n turning on or off: this plus n.
+    Tag = 40,
     /// An account row's highlight, and its handles taking the rank's place: this plus its index.
     RowHot = 1 << 20,
     Tools = 1 << 21,
@@ -768,12 +802,18 @@ pub enum Anim {
     Accent = 1 << 23,
     /// Hover highlights: this plus the control's accessibility id.
     Hover = 1 << 24,
+    /// An account row fading in as choosing a game brings it back: this plus a hash of its nickname.
+    RowIn = 1 << 25,
+    /// "No #TFT accounts" fading in.
+    Empty = 15,
 }
 
 const K_PAGE: u32 = Anim::Page as u32;
 const K_MENU: u32 = Anim::Menu as u32;
 const K_HOVER: u32 = Anim::Hover as u32;
 const K_FOCUS: u32 = Anim::Focus as u32;
+const K_TAG: u32 = Anim::Tag as u32;
+const K_EMPTY: u32 = Anim::Empty as u32;
 const K_ROW_HOT: u32 = Anim::RowHot as u32;
 const K_TOOLS: u32 = Anim::Tools as u32;
 const K_ASK: u32 = Anim::Ask as u32;
@@ -790,8 +830,17 @@ pub const ROWS_TOP: f32 = 6.0;
 /// The motion key of the account row for `nickname`, so a row glides to a new place even when its
 /// index changes.
 pub fn row_key(nickname: &str) -> u32 {
+    Anim::Row as u32 + name_hash(nickname)
+}
+
+/// The motion key of the fade that brings `nickname`'s row back into the list.
+fn row_in_key(nickname: &str) -> u32 {
+    Anim::RowIn as u32 + name_hash(nickname)
+}
+
+fn name_hash(nickname: &str) -> u32 {
     let hash = nickname.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-    Anim::Row as u32 + (hash & ((1 << 22) - 1))
+    hash & ((1 << 22) - 1)
 }
 
 /// An account row being dragged to another place in the list.
@@ -1077,6 +1126,26 @@ impl Cv<'_, '_> {
         }
         self.control(grip, 6.0, grip_act, || format!("Move {name}"), ControlKind::Button, !busy, None);
         h
+    }
+
+    /// One of the form's game tags at (`x`, `y`): "#VAL" on the text boxes' surface when off, on an
+    /// accent tint when on. Returns its right edge.
+    fn tag(&mut self, x: f32, y: f32, i: usize, tag: &str, game: &str, on: bool) -> f32 {
+        let t = *self.t;
+        let label = format!("#{tag}");
+        let tw = self.measure(&label, Font::Label, 200.0).0.ceil();
+        let r = rect(x, y, tw + 24.0, TAG_H);
+        let k = self.hover_t(Act::Tag(i));
+        let lit = self.fade(K_TAG + i as u32, on, MOTION_S);
+        self.fill(r, 8.0, t.field, 1.0 - lit);
+        // A ticked tag's tint deepens a little under the pointer, as an unticked one's edge does.
+        self.fill(r, 8.0, t.accent, (if t.dark { 0.16 } else { 0.10 } + 0.08 * k) * lit);
+        let edge = t.field_line.mix(t.box_off, 0.45 * k).mix(t.accent, lit);
+        self.outline(r, 8.0, edge, 1.0 - 0.45 * lit);
+        let ink = t.muted.mix(t.text, k).mix(t.accent_text, lit);
+        self.line(&label, Font::Label, r, ink, Align::Center);
+        self.control(r, 8.0, Act::Tag(i), || game.to_string(), ControlKind::Toggle(on), true, None);
+        r.right
     }
 
     /// The list's last row: a plus and "Add account". Returns its height.
@@ -1472,21 +1541,57 @@ fn launch_items(ui: &Ui) -> Vec<(&'static str, String, Act, bool)> {
 }
 
 fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
-    // Each row glides to its place: rows make room under one being dragged, and settle after.
-    let (from, target) = (ui.drag.map(|d| d.from), ui.drag_target());
-    for (i, a) in ui.accounts.iter().enumerate() {
-        if Some(i) == from {
+    // Only the accounts for the chosen game. Each row glides to its place: rows make room under one
+    // being dragged, and settle after.
+    let shown = ui.shown();
+    let at = |i: usize| shown.iter().position(|&s| s == i);
+    let (from, target) = (ui.drag.and_then(|d| at(d.from)), ui.drag_target().and_then(at));
+    for (n, &i) in shown.iter().enumerate() {
+        if Some(n) == from {
             continue;
         }
         let slot = match (from, target) {
-            (Some(f), Some(to)) if f < i && i <= to => i - 1,
-            (Some(f), Some(to)) if to <= i && i < f => i + 1,
-            _ => i,
+            (Some(f), Some(to)) if f < n && n <= to => n - 1,
+            (Some(f), Some(to)) if to <= n && n < f => n + 1,
+            _ => n,
         };
-        let y = c.motion.value(row_key(&a.nickname), ROWS_TOP + slot as f32 * ui.row_pitch(), c.now);
+        let a = &ui.accounts[i];
+        let place = ROWS_TOP + slot as f32 * ui.row_pitch();
+        // A row the chosen game brings back starts at its place and fades in, rather than gliding
+        // from wherever it was when it left.
+        let back = c.motion.current(row_in_key(&a.nickname), c.now).is_some_and(|k| k < 0.5);
+        if back {
+            c.motion.start(row_key(&a.nickname), place, place, c.now, MOTION_S);
+        }
+        let k = c.fade(row_in_key(&a.nickname), true, MOTION_S);
+        let y = c.motion.value(row_key(&a.nickname), place, c.now);
+        let fading = c.p.filter(|_| k < 1.0);
+        if let Some(p) = fading {
+            p.push_opacity(k);
+        }
         c.account(y, i, a, ui, false);
+        if let Some(p) = fading {
+            p.pop_opacity();
+        }
     }
-    let mut y = ROWS_TOP + ui.accounts.len() as f32 * ui.row_pitch();
+    // Rows the chosen game leaves out go at once; their fade drops to nothing, ready for their return.
+    for (i, a) in ui.accounts.iter().enumerate() {
+        if !shown.contains(&i) {
+            c.fade(row_in_key(&a.nickname), false, HOVER_S);
+        }
+    }
+    let from = from.map(|n| shown[n]);
+    let mut y = ROWS_TOP + shown.len() as f32 * ui.row_pitch();
+    // Every account is tagged for other games: say so, so the list doesn't look emptied.
+    if let (true, false, Some(tag)) = (shown.is_empty(), ui.accounts.is_empty(), ui.filter_tag()) {
+        let none = format!("No #{tag} accounts");
+        let k = c.fade(K_EMPTY, true, MOTION_S);
+        let ink = c.t.bg.mix(c.t.muted, k);
+        c.line(&none, Font::Small, rect(TEXT_X, y, LIST_W - TEXT_X, EMPTY_H), ink, Align::Left);
+        y += EMPTY_H;
+    } else {
+        c.fade(K_EMPTY, false, HOVER_S);
+    }
     y += c.add_row(y) + 6.0;
     // The dragged row rides above the others, under the pointer, on a menu's surface.
     if let (Some(f), Some(top)) = (from, ui.drag_top()) {
@@ -1616,6 +1721,15 @@ fn form_view(c: &mut Cv, ui: &Ui, f: &Form) -> f32 {
         c.control(r, 8.0, Act::Field(i), || label.to_string(), ControlKind::Field, true, None);
         y += FIELD_H;
     }
+    // The games it is for: the list shows it only when one of them is chosen (or none is ticked).
+    y += 14.0;
+    c.line("Tags", Font::Label, rect(EDGE, y, WIDTH - 2.0 * EDGE, 16.0), t.muted, Align::Left);
+    y += 16.0 + 6.0;
+    let mut x = EDGE;
+    for (i, (tag, game, _)) in LAUNCH_TARGETS.iter().enumerate() {
+        x = c.tag(x, y, i, tag, game, f.tags.iter().any(|t| t == tag)) + 6.0;
+    }
+    y += TAG_H;
     if let Some(e) = &f.error {
         y += 14.0;
         y += c.card(EDGE, y, e, true) - 6.0;

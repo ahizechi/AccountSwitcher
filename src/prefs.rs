@@ -21,6 +21,9 @@ pub const SHOW_USERNAMES: &str = "ShowUsernames";
 pub const LAUNCH: &str = "LaunchAfterSignIn";
 /// The account list's order as the player arranged it: one nickname per line.
 pub const ACCOUNT_ORDER: &str = "AccountOrder";
+/// Each account's game tags: one line per tagged account, its nickname, a tab, then the games'
+/// short labels from `riot::LAUNCH_TARGETS` separated by spaces ("Daily\tVAL LOL").
+pub const ACCOUNT_TAGS: &str = "AccountTags";
 /// 1 starts the Riot Client through Deceive, which shows the player as offline in Riot's chat.
 pub const USE_DECEIVE: &str = "UseDeceive";
 /// AccountSwitcher's own copy of the Deceive program the player chose (see `deceive`). Kept when

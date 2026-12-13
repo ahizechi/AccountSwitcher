@@ -11,7 +11,7 @@ League of Legends or Teamfight Tactics for you once you're in.
 <p>
   <img src="docs/flyout.png" height="300" alt="The AccountSwitcher panel: five saved accounts with the last used one marked by a green dot, each with its username, RR and VALORANT rank icon; Add account; and along the foot Deceive (a tick box), what opens after sign-in (Valorant) and Settings">
   <img src="docs/settings.png" height="300" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
-  <img src="docs/add.png" height="300" alt="Adding an account: boxes for a nickname, the Riot username and the password, with Cancel and Save">
+  <img src="docs/add.png" height="300" alt="Adding an account: boxes for a nickname, the Riot username and the password, the game tags #VAL, #LOL and #TFT, with Cancel and Save">
 </p>
 
 ## Download
@@ -40,6 +40,8 @@ the clock.
 - **Open a game straight away:** at the bottom, click the game button (it shows **Riot Client** at first) and pick
   **Valorant**, **League of Legends** or **Teamfight Tactics** before you click an account. Pick **Riot Client** to
   stop at the Riot Client.
+- **Tags:** tick **#VAL**, **#LOL** or **#TFT** when you add or edit an account. Picking a game at the bottom then
+  lists only the accounts tagged for it, plus any account with no tags. **Riot Client** lists them all.
 - **Change or remove an account:** point at it and click the pencil that takes the rank's place.
 - **Reorder accounts:** point at an account and drag it by the dotted handle at the end of its row. With the keyboard, move to an
   account and press **Alt+Up** or **Alt+Down**. The order is kept.

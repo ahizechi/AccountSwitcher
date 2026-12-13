@@ -15,20 +15,27 @@ use crate::gfx::{Gfx, Paint, Rgb, Theme};
 use crate::panel::{Account, Act, Drag, Form, Menu, Ui, Updates, View, FOOT_H, ROWS_TOP, WIDTH};
 
 fn account(nickname: &str, username: &str) -> Account {
-    Account { nickname: nickname.into(), username: username.into(), known: false, rank: None }
+    Account { nickname: nickname.into(), username: username.into(), known: false, rank: None, tags: Vec::new() }
 }
 
 fn ranked(nickname: &str, username: &str, tier: u32, rr: u32) -> Account {
     Account { known: true, rank: Some(Rank { tier, rr }), ..account(nickname, username) }
 }
 
+fn tagged(mut a: Account, tags: &[&str]) -> Account {
+    a.tags = tags.iter().map(|t| t.to_string()).collect();
+    a
+}
+
 fn sample() -> Ui {
     let mut ui = Ui::new();
     ui.accounts = vec![
-        ranked("Daily", "sample-daily", 13, 45),
+        tagged(ranked("Daily", "sample-daily", 13, 45), &["VAL"]),
         ranked("Smurf", "sample-alt", 0, 0),
-        ranked("Ranked grind", "sample-grind", 25, 112),
+        tagged(ranked("Ranked grind", "sample-grind", 25, 112), &["VAL"]),
         account("Unrated with friends", "a-long-sample-username-2026"),
+        // Shown only while League of Legends is chosen.
+        tagged(account("Flex queue", "sample-flex"), &["LOL", "TFT"]),
     ];
     ui.updates = Updates::Idle;
     ui.last = Some("Smurf".into());
@@ -56,7 +63,7 @@ fn render_at(
     unsafe {
         // Sized exactly as the window is: the same layout and text measurement as drawing.
         let h = ui.render(g, None, t, 0);
-        let gap = if matches!(ui.view, View::Main | View::Form(_)) { (height - h).max(0.0) } else { 0.0 };
+        let gap = (height - h).max(0.0);
         let full = h + gap;
         let (bmp, rt) = g.bitmap_target((WIDTH * scale).round() as u32, (full * scale).round() as u32, scale)?;
         rt.BeginDraw();
@@ -130,7 +137,7 @@ fn render_grab(g: &Gfx, path: &Path) -> windows::core::Result<()> {
     }
 }
 
-fn save_png(bmp: &IWICBitmap, path: &Path) -> windows::core::Result<()> {
+pub(crate) fn save_png(bmp: &IWICBitmap, path: &Path) -> windows::core::Result<()> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = wic.CreateStream()?;
@@ -189,6 +196,7 @@ pub fn run(dir: &str) {
         editing: Some("Smurf".into()),
         error: Some("Another saved account already uses this nickname.".into()),
         remove_armed: true,
+        tags: vec!["LOL".into()],
     });
     u.field_text = ["Daily".into(), "sample-alt".into()];
     shots.push(("08-edit-error-remove", u, light, 1.0));
@@ -316,16 +324,63 @@ pub fn run(dir: &str) {
     u.keyboard = true;
     u.focus = Some(Act::Accent(2));
     shots.push(("40-focus-swatch", u, dark, 1.0));
+    // Tags: League chosen lists its accounts and the untagged ones; the form ticks the games.
+    let mut u = sample();
+    u.launch = Some("league_of_legends.live".into());
+    shots.push(("44-main-league", u, dark, 1.0));
+    let mut u = sample();
+    u.view = View::Form(Form { tags: vec!["VAL".into()], ..Default::default() });
+    u.hover = Some(Act::Tag(1));
+    shots.push(("45-add-tags-hover", u, dark, 1.0));
+    let mut u = sample();
+    u.view = View::Form(Form {
+        editing: Some("Flex queue".into()),
+        tags: vec!["LOL".into(), "TFT".into()],
+        ..Default::default()
+    });
+    u.field_text = ["Flex queue".into(), "sample-flex".into()];
+    shots.push(("46-edit-tags-light", u, light, 1.0));
+    let mut u = sample();
+    u.view = View::Form(Form { tags: vec!["VAL".into()], ..Default::default() });
+    u.keyboard = true;
+    u.focus = Some(Act::Tag(2));
+    shots.push(("47-focus-tag-150pct", u, dark, 1.5));
+    // No account tagged for the game chosen, and none untagged.
+    let mut u = sample();
+    u.accounts.retain(|a| !a.tags.is_empty() && !a.tags.iter().any(|t| t == "TFT"));
+    u.launch = Some("teamfighttactics.live".into());
+    shots.push(("48-main-no-accounts-for-game", u, dark, 1.0));
+    let mut u = sample();
+    u.view = View::Form(Form { tags: vec!["VAL".into(), "TFT".into()], ..Default::default() });
+    u.hover = Some(Act::Tag(0));
+    let teal = Theme::new(false, Rgb(0x14B8A6));
+    shots.push(("49-add-tags-light-teal-200pct", u, teal, 2.0));
+    let mut u = sample();
+    u.view = View::Form(Form {
+        editing: Some("Daily".into()),
+        error: Some("Enter the Riot username.".into()),
+        tags: vec!["VAL".into()],
+        ..Default::default()
+    });
+    u.field_text = ["Daily".into(), String::new()];
+    shots.push(("50-edit-tags-error", u, dark, 1.0));
+    let mut u = sample();
+    u.launch = Some("league_of_legends.live".into());
+    u.menu = Some(Menu::Launch);
+    u.hover = Some(Act::Launch(1));
+    shots.push(("51-launch-menu-league", u, dark, 1.0));
     // The README's pictures (docs/flyout.png, docs/settings.png, docs/add.png), at 2x so they stay
-    // sharp. A fifth account brings the main panel close to Settings' height; the main panel's and
-    // the form's footers are drawn lower, so the README shows all three panels at exactly one size.
+    // sharp. A fifth shown account brings the main panel close to the others' height; the shorter
+    // panels' footers are drawn lower, so the README shows all three panels at exactly one size.
     let mut u = sample();
     u.accounts.push(ranked("Duo queue", "sample-duo", 18, 64));
     let mut settings = sample();
     settings.view = View::Settings;
     let mut add = sample();
-    add.view = View::Form(Form::default());
-    let pair = u.render(&g, None, &dark, 0).max(settings.render(&g, None, &dark, 0));
+    // Valorant is chosen, so a new account starts tagged for it.
+    add.view = View::Form(Form { tags: vec!["VAL".into()], ..Default::default() });
+    let pair =
+        u.render(&g, None, &dark, 0).max(settings.render(&g, None, &dark, 0)).max(add.render(&g, None, &dark, 0));
     for (name, mut ui, t, scale) in shots {
         let path = dir.join(format!("{name}.png"));
         match render(&g, &mut ui, &t, scale, 0.0, &path) {

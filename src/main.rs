@@ -32,7 +32,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use accountswitcher::creds::Store;
-use accountswitcher::{accounts, deceive, install, prefs, procs, profile, rank, switch, update};
+use accountswitcher::{accounts, deceive, install, prefs, procs, profile, rank, riot, switch, update};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
@@ -619,6 +619,19 @@ fn act(app: &mut App, a: Act) {
         Act::ChooseDeceive => ask_for_deceive(app),
         // Clicked without moving: nothing to do (dragging is handled with the mouse messages).
         Act::Grip(_) => {}
+        Act::Tag(i) => {
+            let Some(tag) = riot::LAUNCH_TARGETS.get(i).map(|g| g.0) else { return };
+            if let Some(f) = app.ui.form_mut() {
+                match f.tags.iter().position(|t| t == tag) {
+                    Some(at) => {
+                        f.tags.remove(at);
+                    }
+                    None => f.tags.push(tag.to_string()),
+                }
+                f.remove_armed = false;
+            }
+            flyout::refresh(app);
+        }
         Act::Startup => {
             let want = !app.ui.startup;
             prefs::set_start_with_windows(want);
@@ -818,9 +831,10 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     }
                     // The handle held and moved starts a drag.
                     if let Some(Act::Grip(i)) = a.ui.pressed {
-                        let movable = a.ui.view == View::Main && a.ui.busy.is_none() && a.ui.accounts.len() > 1;
+                        let slot = a.ui.slot_of(i).unwrap_or(0);
+                        let movable = a.ui.view == View::Main && a.ui.busy.is_none() && a.ui.shown().len() > 1;
                         if movable && (at - a.ui.press_y).abs() >= DRAG_START {
-                            let top = panel::ROWS_TOP + i as f32 * a.ui.row_pitch();
+                            let top = panel::ROWS_TOP + slot as f32 * a.ui.row_pitch();
                             a.ui.drag = Some(panel::Drag { from: i, y: at, grab: a.ui.press_y - top });
                             a.ui.hover = None;
                             // The window has the mouse, so Windows won't ask for the cursor again.
@@ -1002,9 +1016,12 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     if !flyout::open(a) || a.ui.view != View::Main || blocked {
                         return;
                     }
+                    // It trades places with the next account shown (others may be hidden between).
                     if let Some(Act::Switch(i) | Act::Edit(i) | Act::Grip(i)) = a.ui.focus {
-                        let to = if up { i.checked_sub(1) } else { Some(i + 1) };
-                        if let Some(to) = to.filter(|&to| to < a.ui.accounts.len()) {
+                        let shown = a.ui.shown();
+                        let slot = shown.iter().position(|&s| s == i);
+                        let to = slot.and_then(|n| if up { n.checked_sub(1) } else { Some(n + 1) });
+                        if let Some(&to) = to.and_then(|n| shown.get(n)) {
                             move_account(a, i, to, None);
                         }
                     }

@@ -149,11 +149,13 @@ pub fn clear_fields(app: &mut App) {
 }
 
 pub fn open(app: &mut App, editing: Option<String>) {
-    let username = editing
-        .as_deref()
-        .and_then(|n| app.ui.accounts.iter().find(|a| a.nickname == n))
-        .map(|a| a.username.clone())
-        .unwrap_or_default();
+    let account = editing.as_deref().and_then(|n| app.ui.accounts.iter().find(|a| a.nickname == n));
+    let username = account.map(|a| a.username.clone()).unwrap_or_default();
+    // A new account starts tagged for the game chosen, so it shows in the list it was added from.
+    let tags = match account {
+        Some(a) => a.tags.clone(),
+        None => app.ui.filter_tag().map(|t| vec![t.to_string()]).unwrap_or_default(),
+    };
     let nickname = editing.clone().unwrap_or_default();
     app.fx(Fx::Text(app.fields[0], nickname.clone()));
     app.fx(Fx::Text(app.fields[1], username.clone()));
@@ -164,7 +166,7 @@ pub fn open(app: &mut App, editing: Option<String>) {
         if editing.is_some() { w!("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}") } else { w!("") };
     app.fx(Fx::Send(app.fields[PASSWORD], EM_SETCUEBANNER, WPARAM(0), LPARAM(cue.as_ptr() as isize)));
     app.ui.field_text = [nickname, username];
-    flyout::go(app, View::Form(Form { editing, ..Default::default() }), Some(Act::Field(0)));
+    flyout::go(app, View::Form(Form { editing, tags, ..Default::default() }), Some(Act::Field(0)));
     flyout::refresh(app);
     sync_focus(app);
 }
@@ -193,7 +195,7 @@ fn show_error(app: &mut App, e: String) {
 }
 
 pub fn save(app: &mut App) {
-    let Some(old) = app.ui.form().map(|f| f.editing.clone()) else { return };
+    let Some((old, tags)) = app.ui.form().map(|f| (f.editing.clone(), f.tags.clone())) else { return };
     let nickname = String::from_utf16_lossy(&text_of(app.fields[0])).trim().to_string();
     let username = String::from_utf16_lossy(&text_of(app.fields[1])).trim().to_string();
     let mut pw = text_of(app.fields[PASSWORD]);
@@ -204,9 +206,9 @@ pub fn save(app: &mut App) {
         accounts::validate(&nickname, &username, password.as_ref().map(|p| p.len()), &existing, old.as_deref())
             .map_err(|i| i.message().to_string())
             .and_then(|()| match (&old, &password) {
-                (None, Some(p)) => accounts::add(&app.store, &nickname, &username, p),
+                (None, Some(p)) => accounts::add(&app.store, &nickname, &username, p, &tags),
                 (None, None) => Err(accounts::Invalid::PasswordEmpty.message().to_string()),
-                (Some(o), p) => accounts::edit(&app.store, o, &nickname, &username, p.as_ref()),
+                (Some(o), p) => accounts::edit(&app.store, o, &nickname, &username, p.as_ref(), &tags),
             });
     drop(password);
     match result {

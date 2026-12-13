@@ -188,6 +188,7 @@ pub fn load(app: &mut App) {
         .map(|a| Account {
             known: a.record.is_some(),
             rank: a.record.and_then(|r| r.rank),
+            tags: a.tags,
             nickname: a.nickname,
             username: a.username,
         })

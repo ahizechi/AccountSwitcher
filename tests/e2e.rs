@@ -1481,6 +1481,115 @@ fn accounts_can_be_dragged_into_any_order_and_stay_there() {
     assert!(wait(5, || h.account_order() == ["Bravo two", "Alpha", "Aaron", "Charlie"]), "{:?}", h.account_order());
 }
 
+// ---- Tags ------------------------------------------------------------------------------------
+
+impl Harness {
+    /// The form's tag for `game` is ticked.
+    fn tag_on(&self, game: &str) -> bool {
+        self.control(game).unwrap_or_else(|| panic!("no tag {game:?} in {:?}", self.names())).3 & STATE_CHECKED != 0
+    }
+}
+
+#[test]
+fn the_chosen_game_lists_only_its_tagged_accounts_and_untagged_ones() {
+    let mut h = Harness::new("tags");
+    for (nickname, username) in
+        [("Alpha", "sample-a"), ("Bravo", "sample-b"), ("Charlie", "sample-c"), ("Delta", "sample-d")]
+    {
+        h.add_account(nickname, username, "made-up");
+    }
+    h.set_string("AccountTags", "Alpha\tVAL\nBravo\tLOL\nCharlie\tVAL LOL");
+    h.launch(&["--open"]);
+    let all = ["Alpha", "Bravo", "Charlie", "Delta"];
+    assert_eq!(h.account_order(), all, "the Riot Client alone lists every account");
+    for (game, shown) in [
+        ("Valorant", &["Alpha", "Charlie", "Delta"][..]),
+        ("League of Legends", &["Bravo", "Charlie", "Delta"]),
+        ("Teamfight Tactics", &["Delta"]),
+        ("Riot Client", &all),
+    ] {
+        h.choose_launch(game);
+        assert!(wait(5, || h.account_order() == shown), "{game}: {:?}", h.account_order());
+    }
+
+    // Tagging an account in the form moves it out of the games it isn't tagged for.
+    h.choose_launch("Valorant");
+    h.press("Edit Delta");
+    assert!(wait(5, || h.view().as_deref() == Some("Edit account")));
+    assert!(!h.tag_on("Valorant") && !h.tag_on("League of Legends"), "Delta has no tags");
+    h.press("League of Legends");
+    assert!(wait(5, || h.tag_on("League of Legends")));
+    h.press("Save");
+    assert!(wait(5, || h.account_order() == ["Alpha", "Charlie"]), "{:?}", h.account_order());
+    assert!(h.setting("AccountTags").unwrap().lines().any(|l| l == "Delta\tLOL"));
+
+    // A new account starts tagged for the game chosen, and its tags can be cleared.
+    h.press("Add account");
+    assert!(wait(5, || h.view().as_deref() == Some("Add account")));
+    assert!(h.tag_on("Valorant") && !h.tag_on("Teamfight Tactics"));
+    h.type_into(0, "Echo");
+    h.type_into(1, "sample-e");
+    h.type_into(2, "made-up");
+    h.press("Save");
+    assert!(wait(5, || h.account_order() == ["Alpha", "Charlie", "Echo"]), "{:?}", h.account_order());
+    h.press("Edit Charlie");
+    assert!(wait(5, || h.view().as_deref() == Some("Edit account")));
+    h.press("Valorant");
+    h.press("League of Legends");
+    assert!(wait(5, || !h.tag_on("Valorant") && !h.tag_on("League of Legends")));
+    h.press("Save");
+    assert!(wait(5, || h.view().as_deref() == Some("AccountSwitcher")));
+    h.choose_launch("Teamfight Tactics");
+    assert!(wait(5, || h.account_order() == ["Charlie"]), "untagged again: {:?}", h.account_order());
+
+    // Tags go with a renamed account, and a removed account's tags go with it.
+    h.choose_launch("Valorant");
+    h.press("Edit Alpha");
+    assert!(wait(5, || h.view().as_deref() == Some("Edit account")));
+    h.type_into(0, "Alpha two");
+    h.press("Save");
+    assert!(wait(5, || h.account_order() == ["Alpha two", "Charlie", "Echo"]), "{:?}", h.account_order());
+    h.press("Edit Echo");
+    assert!(wait(5, || h.has("Remove \u{201C}Echo\u{201D}")));
+    h.press("Remove \u{201C}Echo\u{201D}");
+    h.press("Click again to remove \u{201C}Echo\u{201D}");
+    assert!(wait(5, || h.account_order() == ["Alpha two", "Charlie"]), "{:?}", h.account_order());
+    let mut tags: Vec<String> = h.setting("AccountTags").unwrap().lines().map(String::from).collect();
+    tags.sort();
+    assert_eq!(tags, ["Alpha two\tVAL", "Bravo\tLOL", "Delta\tLOL"]);
+}
+
+#[test]
+fn moving_an_account_in_a_narrowed_list_passes_over_the_hidden_ones() {
+    let mut h = Harness::new("tagorder");
+    for (nickname, username) in [("Alpha", "sample-a"), ("Bravo", "sample-b"), ("Charlie", "sample-c")] {
+        h.add_account(nickname, username, "made-up");
+    }
+    h.set_string("AccountTags", "Alpha\tVAL\nBravo\tLOL\nCharlie\tVAL");
+    h.set_string("LaunchAfterSignIn", "valorant.live");
+    h.launch(&["--open"]);
+    assert_eq!(h.account_order(), ["Alpha", "Charlie"]);
+
+    // Alt+Down trades places with the next account shown, not the hidden one between.
+    h.focus("Sign in to Alpha");
+    h.alt_key(0x28);
+    assert!(wait(5, || h.account_order() == ["Charlie", "Alpha"]), "{:?}", h.account_order());
+    assert_eq!(h.setting("AccountOrder").as_deref(), Some("Bravo\nCharlie\nAlpha"));
+
+    // Dragging lands on the rows shown, too.
+    let (grip, to) = (h.centre("Move Charlie"), h.centre("Move Alpha"));
+    h.mouse(WM_MOUSEMOVE, grip, 0);
+    h.mouse(WM_LBUTTONDOWN, grip, 1);
+    for step in 1..=6 {
+        h.mouse(WM_MOUSEMOVE, (grip.0, grip.1 + (to.1 - grip.1) * step / 6), 1);
+    }
+    h.mouse(WM_LBUTTONUP, to, 0);
+    assert!(wait(5, || h.account_order() == ["Alpha", "Charlie"]), "{:?}", h.account_order());
+    assert_eq!(h.setting("AccountOrder").as_deref(), Some("Bravo\nAlpha\nCharlie"));
+    h.choose_launch("Riot Client");
+    assert!(wait(5, || h.account_order() == ["Bravo", "Alpha", "Charlie"]), "{:?}", h.account_order());
+}
+
 #[test]
 fn keys_move_focus_and_escape_goes_back() {
     let mut h = Harness::new("keys");
