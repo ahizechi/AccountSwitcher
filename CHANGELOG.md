@@ -4,6 +4,17 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-13
+
+An important update, so it installs by itself in the background.
+
+### Added
+
+- Tags: tick #VAL, #LOL or #TFT when you add or edit an account. Picking a game at the bottom of the panel then
+  lists only the accounts tagged for it, plus any account with no tags. Riot Client lists them all.
+- If no account fits the game you picked, the panel says so ("No #TFT accounts").
+- Accounts fade back in when picking a game brings them back to the list.
+
 ## [0.2.9] - 2026-12-13
 
 An important update, so it installs by itself in the background.
@@ -175,7 +186,8 @@ An important update, so it installs by itself in the background.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.9...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.10...HEAD
+[0.2.10]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.6...v0.2.7
