@@ -4,6 +4,24 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-13
+
+An important update, so it installs by itself in the background.
+
+### Added
+
+- League of Legends and Teamfight Tactics ranks. With League or TFT picked at the bottom of the panel, each account
+  shows its Solo/Duo or TFT emblem, division and LP (like "II · 45 LP"). With Riot Client picked, each account
+  shows the rank of the game it's tagged for. League and TFT ranks are read while League or TFT is open.
+
+### Changed
+
+- Ticked boxes and the tick in menus now use your accent colour instead of green.
+
+### Fixed
+
+- Ranks can now show on a PC without VALORANT installed.
+
 ## [0.2.10] - 2026-12-13
 
 An important update, so it installs by itself in the background.
