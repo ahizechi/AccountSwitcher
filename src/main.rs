@@ -102,6 +102,8 @@ struct Ranked {
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
 /// After a switch, how long to wait for the player to finish signing in (CAPTCHA, 2FA).
 const RANK_WAIT: Duration = Duration::from_secs(3 * 60);
+/// After that, how long to wait for the League client to start and sign in, when it was asked for.
+const LEAGUE_WAIT: Duration = Duration::from_secs(2 * 60);
 /// The least time between looks for ranks when the flyout opens.
 const RANK_EVERY: Duration = Duration::from_secs(5 * 60);
 
@@ -440,14 +442,24 @@ fn read_ranks(app: &mut App, bind: Option<String>) {
     let (saved, _) = accounts::list(&app.store);
     let username =
         bind.as_ref().and_then(|b| saved.iter().find(|a| accounts::same(&a.nickname, b))).map(|a| a.username.clone());
-    let known: Vec<(String, String)> = saved.into_iter().filter_map(|a| a.record).map(|r| (r.puuid, r.shard)).collect();
+    let known: Vec<rank::Known> = saved
+        .into_iter()
+        .filter_map(|a| {
+            let r = a.record?;
+            Some(rank::Known { puuid: r.puuid, shard: r.shard, region: a.league.map(|l| l.region) })
+        })
+        .collect();
     let wait = if bind.is_some() { RANK_WAIT } else { Duration::ZERO };
+    // A switch that opens League or TFT also waits for the League client to sign in.
+    let league = app.ui.filter_tag().is_some_and(|t| t != "VAL");
+    let league_wait = if bind.is_some() && league { LEAGUE_WAIT } else { Duration::ZERO };
     let switch = SWITCHES.load(Ordering::SeqCst);
     app.reading_ranks += 1;
     app.ranks_read_at = Some(Instant::now());
     let main = app.main.0 as usize;
     std::thread::spawn(move || {
-        let reading = rank::read(&known, username.as_deref(), wait, || SWITCHES.load(Ordering::SeqCst) == switch);
+        let still_wanted = || SWITCHES.load(Ordering::SeqCst) == switch;
+        let reading = rank::read(&known, username.as_deref(), wait, league_wait, still_wanted);
         deliver(main, Done::Ranks(Ranked { bind, switch, reading }));
     });
 }

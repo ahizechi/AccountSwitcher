@@ -18,14 +18,28 @@ use windows_numerics::Vector2;
 static GEIST: &[u8] = include_bytes!("../assets/Geist-Variable.woff2");
 
 macro_rules! rank_icons {
-    ($($tier:literal)*) => {
-        &[$(($tier, include_bytes!(concat!("../assets/ranks/", stringify!($tier), ".png")) as &[u8])),*]
+    ($dir:literal, $($tier:literal)*) => {
+        &[$(($tier, include_bytes!(concat!("../assets/ranks/", $dir, stringify!($tier), ".png")) as &[u8])),*]
     };
 }
 
 /// Riot's VALORANT rank icons (64 px PNGs) by tier number; 1 and 2 are unused tiers. Riot's
 /// artwork, not covered by this project's licence: see assets/ranks/NOTICE.md.
-static RANK_ICONS: &[(u32, &[u8])] = rank_icons!(3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27);
+static RANK_ICONS: &[(u32, &[u8])] =
+    rank_icons!("", 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27);
+/// Riot's League of Legends ranked emblems, which TFT shares, by tier: 1 (Iron) to 10
+/// (Challenger). Riot's artwork too.
+static LEAGUE_ICONS: &[(u32, &[u8])] = rank_icons!("league/", 1 2 3 4 5 6 7 8 9 10);
+
+/// The PNG of rank icon `id` (`rank::Badge::icon`): a VALORANT tier, or `rank::LEAGUE_ICONS` plus
+/// a League tier.
+fn rank_png(id: u32) -> Option<&'static [u8]> {
+    let (table, key) = match id.checked_sub(accountswitcher::rank::LEAGUE_ICONS) {
+        Some(tier) => (LEAGUE_ICONS, tier),
+        None => (RANK_ICONS, id),
+    };
+    table.iter().find(|(t, _)| *t == key).map(|(_, png)| *png)
+}
 
 /// Rank icons made for one render target, at the pixel sizes asked for so far. A bitmap belongs
 /// to the target that made it, so a new target starts afresh.
@@ -328,14 +342,14 @@ impl Gfx {
         }
     }
 
-    /// Whether there is an icon for rank `tier`.
-    pub fn has_rank_icon(tier: u32) -> bool {
-        RANK_ICONS.iter().any(|(t, _)| *t == tier)
+    /// Whether there is a rank icon `id`.
+    pub fn has_rank_icon(id: u32) -> bool {
+        rank_png(id).is_some()
     }
 
-    /// The icon for rank `tier`, `px` pixels square, made for `rt`. Needs COM.
+    /// Rank icon `id`, `px` pixels square, made for `rt`. Needs COM.
     fn rank_icon(&self, rt: &ID2D1RenderTarget, tier: u32, px: u32) -> Option<ID2D1Bitmap> {
-        let png = RANK_ICONS.iter().find(|(t, _)| *t == tier)?.1;
+        let png = rank_png(tier)?;
         let mut icons = self.icons.borrow_mut();
         if icons.rt.as_ref() != Some(rt) {
             icons.made.clear();
@@ -724,7 +738,7 @@ impl<'a> Paint<'a> {
         unsafe { self.rt.PopLayer() };
     }
 
-    /// Rank `tier`'s icon in a `size` square at (`x`, `y`), at `opacity`.
+    /// Rank icon `tier` (`rank::Badge::icon`) in a `size` square at (`x`, `y`), at `opacity`.
     pub fn rank_icon(&self, tier: u32, x: f32, y: f32, size: f32, opacity: f32) {
         let (mut dpi, mut _y) = (96.0, 96.0);
         unsafe { self.rt.GetDpi(&mut dpi, &mut _y) };

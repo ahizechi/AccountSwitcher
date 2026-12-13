@@ -35,8 +35,11 @@ the clock.
   enter its Riot username and password.
 - **Switch:** click an account. AccountSwitcher signs you in to it, first signing the Riot Client out of any account
   it kept signed in ("Stay signed in"). The green dot shows the account you used last.
-- **Ranks:** each account shows its VALORANT rank icon and RR once you've signed in to it through
-  AccountSwitcher. Ranks are read while you're signed in to the Riot Client and refresh when you open AccountSwitcher.
+- **Ranks:** each account shows its rank for the game picked at the bottom: VALORANT's icon and RR, or League of
+  Legends' (Solo/Duo) or Teamfight Tactics' emblem, division and LP. With **Riot Client** picked, it shows the rank
+  of the game the account is tagged for. A rank shows once you've signed in to the account through AccountSwitcher.
+  VALORANT ranks are read while you're signed in to the Riot Client; League and TFT ranks while League or TFT is
+  open (the League client reads only accounts on its own region). Ranks refresh when you open AccountSwitcher.
   If you sign in to a different account by hand while AccountSwitcher is signing you in, a rank can land on the wrong
   row; switching to either account again puts it right.
 - **Open a game straight away:** at the bottom, click the game button (it shows **Riot Client** at first) and pick
@@ -78,8 +81,8 @@ Your passwords are kept by Windows on your PC, and AccountSwitcher only ever ent
 doesn't collect anything about you.
 
 To show ranks, AccountSwitcher asks the Riot Client on your PC who is signed in, then asks Riot's VALORANT servers
-for your saved accounts' ranks, the same way the game does. Riot doesn't document this for other apps. The ranks
-stay on your PC.
+for your saved accounts' ranks, the same way the game does. League and TFT ranks come from the League client on
+your PC while it's open. Riot doesn't document either for other apps. The ranks stay on your PC.
 
 ## Uninstall
 
@@ -101,8 +104,8 @@ Developers: see [building from source](docs/building.md).
 ## Licence
 
 AccountSwitcher is free and open source under the [MIT licence](LICENSE). It uses the [Geist](https://vercel.com/font)
-font under the [SIL Open Font License](assets/Geist-OFL.txt). The VALORANT rank icons in
-[assets/ranks](assets/ranks) belong to Riot Games and aren't covered by the MIT licence.
+font under the [SIL Open Font License](assets/Geist-OFL.txt). The VALORANT rank icons and League of Legends ranked
+emblems in [assets/ranks](assets/ranks) belong to Riot Games and aren't covered by the MIT licence.
 
 AccountSwitcher isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone
 officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are

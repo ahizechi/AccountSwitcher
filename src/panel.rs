@@ -3,7 +3,7 @@
 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
-use accountswitcher::rank::Rank;
+use accountswitcher::rank::{Badge, Ladder, Rank};
 use accountswitcher::riot::LAUNCH_TARGETS;
 
 use crate::gfx::{rect, Align, Font, Gfx, Paint, Rgb, Theme};
@@ -217,8 +217,12 @@ pub struct Account {
     pub username: String,
     /// Its player id is known, so its rank can be read.
     pub known: bool,
-    /// Its rank when last read.
+    /// Its VALORANT rank when last read.
     pub rank: Option<Rank>,
+    /// Its League of Legends (Solo/Duo) rank when last read.
+    pub solo: Option<Ladder>,
+    /// Its TFT rank when last read.
+    pub tft: Option<Ladder>,
     /// The games it is tagged for; none shows it whatever game is chosen.
     pub tags: Vec<String>,
 }
@@ -479,6 +483,21 @@ impl Ui {
         self.accounts.iter().enumerate().filter(|(_, a)| fits(a)).map(|(i, _)| i).collect()
     }
 
+    /// The rank account `a`'s row shows: the chosen game's; with the Riot Client alone, the game
+    /// it is tagged for, or VALORANT's when it has no tag or several.
+    pub fn badge(&self, a: &Account) -> Option<Badge> {
+        let game = match (self.filter_tag(), a.tags.as_slice()) {
+            (Some(t), _) => t,
+            (None, [only]) => only.as_str(),
+            _ => "VAL",
+        };
+        match game {
+            "LOL" => a.solo.map(|r| r.badge()),
+            "TFT" => a.tft.map(|r| r.badge()),
+            _ => a.rank.map(|r| r.badge()),
+        }
+    }
+
     /// The account at index `i` of `accounts`, as the list's row number (None: not shown).
     pub fn slot_of(&self, i: usize) -> Option<usize> {
         self.shown().iter().position(|&s| s == i)
@@ -489,7 +508,7 @@ impl Ui {
     pub fn row_h(&self) -> f32 {
         let second = self.show_usernames
             || self.busy.is_some()
-            || self.shown().iter().any(|&i| self.accounts[i].rank.and_then(|r| r.rr_label()).is_some());
+            || self.shown().iter().any(|&i| self.badge(&self.accounts[i]).is_some_and(|b| b.label.is_some()));
         if second {
             50.0
         } else {
@@ -1060,7 +1079,7 @@ impl Cv<'_, '_> {
             "Signing in\u{2026}".to_string()
         } else {
             let user = if ui.show_usernames { a.username.as_str() } else { "" };
-            let rr = a.rank.and_then(|r| r.rr_label()).unwrap_or_default();
+            let rr = ui.badge(a).and_then(|b| b.label).unwrap_or_default();
             [user, rr.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{00B7} ")
         };
         let ink = if busy && !signing_in { t.faint } else { t.text };
@@ -1075,11 +1094,13 @@ impl Cv<'_, '_> {
         // The rank's icon, alone at the row's end, on the column of the drag handle that replaces it
         // (and of the footer's Settings button). Unranked shows nothing, like a rank not read yet;
         // a screen reader still hears "Unranked".
-        if let (Some(r), Some(p)) = (a.rank.filter(|r| r.tier != 0 && Gfx::has_rank_icon(r.tier)), self.p) {
+        let badge = ui.badge(a);
+        if let (Some(icon), Some(p)) = (badge.as_ref().and_then(|b| b.icon).filter(|i| Gfx::has_rank_icon(*i)), self.p)
+        {
             let ink = if busy && !signing_in { 0.35 } else { 1.0 };
             let x = center(grip).0 - RANK_ICON / 2.0;
             if tools < 1.0 {
-                p.rank_icon(r.tier, x, mid - RANK_ICON / 2.0, RANK_ICON, ink * (1.0 - tools));
+                p.rank_icon(icon, x, mid - RANK_ICON / 2.0, RANK_ICON, ink * (1.0 - tools));
             }
         }
 
@@ -1090,7 +1111,7 @@ impl Cv<'_, '_> {
         } else {
             ""
         };
-        let spoken = [status.to_string(), a.rank.and_then(|r| r.spoken()).unwrap_or_default()]
+        let spoken = [status.to_string(), badge.and_then(|b| b.spoken).unwrap_or_default()]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()

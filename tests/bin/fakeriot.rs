@@ -12,6 +12,8 @@
 //!                           the Riot Client named in RiotClientInstalls.json with Deceive's
 //!                           arguments and stays until it exits.
 //!   anything else           a game: a window that records it was asked to close, then closes.
+//!                           As LeagueClient.exe, it also writes a lockfile beside itself naming
+//!                           FAKERIOT_LEAGUE_LOCK (the League client's local API) while it runs.
 //!
 //! Like client v144, the client keeps a "Stay signed in" session under `psl:` → `authorization:`
 //! in the private settings file named by ACCOUNTSWITCHER_RIOT_SETTINGS: it writes one there when
@@ -88,7 +90,17 @@ fn main() {
     if client && mode("slow") {
         std::thread::sleep(std::time::Duration::from_secs(5));
     }
+    // Like the League client, LeagueClient.exe names its local API in a lockfile beside itself
+    // while it runs.
+    let league = name.eq_ignore_ascii_case("LeagueClient.exe");
+    let lockfile = std::env::current_exe().unwrap().with_file_name("lockfile");
+    if let (true, Ok(lock)) = (league, std::env::var("FAKERIOT_LEAGUE_LOCK")) {
+        let _ = std::fs::write(&lockfile, format!("LeagueClient:{}:{lock}", std::process::id()));
+    }
     window(client);
+    if league {
+        let _ = std::fs::remove_file(&lockfile);
+    }
 }
 
 // ---- Deceive --------------------------------------------------------------------------------

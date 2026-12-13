@@ -1697,6 +1697,7 @@ fn quit_removes_the_tray_icon_and_ends_the_app() {
 const ACT_NOW: &str = "0f000000-0000-4000-8000-0000000000a2";
 const ACT_BEFORE: &str = "0f000000-0000-4000-8000-0000000000a1";
 const LOCK_PASSWORD: &str = "sample-lock-password";
+const LEAGUE_PASSWORD: &str = "sample-league-password";
 const GAME_VERSION: &str = "release-99.01-shipping-1-1";
 
 /// A player the stand-in Riot knows: login, player id, and competitive matches (act, tier, RR).
@@ -1704,6 +1705,16 @@ struct Player {
     username: String,
     puuid: String,
     matches: Vec<(&'static str, u32, u32)>,
+    league: Option<LeaguePlayer>,
+}
+
+/// A League of Legends player: its region, and its Solo/Duo and TFT ranks (tier, division, LP)
+/// when it has played them.
+#[derive(Clone)]
+struct LeaguePlayer {
+    region: &'static str,
+    solo: Option<(&'static str, &'static str, u32)>,
+    tft: Option<(&'static str, &'static str, u32)>,
 }
 
 #[derive(Default)]
@@ -1721,8 +1732,9 @@ struct RiotState {
     requests: Vec<(String, bool)>,
 }
 
-/// The Riot Client's local API and Riot's player-data hosts, over plain HTTP on one port. Who is
-/// signed in is whoever the stand-in client last submitted.
+/// The Riot Client's local API, Riot's player-data hosts and the League client's local API, over
+/// plain HTTP on one port (the League client's has its own password). Who is signed in, to both
+/// clients, is whoever the stand-in client last submitted.
 struct FakeRiotApi {
     state: Arc<Mutex<RiotState>>,
     port: u16,
@@ -1769,10 +1781,39 @@ impl FakeRiotApi {
                             && header("X-Riot-ClientVersion").as_deref() == Some(GAME_VERSION)
                             && header("X-Riot-ClientPlatform").is_some_and(|v| !v.is_empty())
                     });
+                    let league_auth = header("Authorization")
+                        == Some(format!("Basic {}", base64(format!("riot:{LEAGUE_PASSWORD}").as_bytes())));
                     let local = !path.starts_with("/mmr/") && !path.starts_with("/content-service/");
-                    let ok = if local { local_auth } else { riot_auth };
+                    let ok = league_auth || if local { local_auth } else { riot_auth };
+                    let my_league = me.and_then(|p| p.league.clone());
                     let answer = match path.as_str() {
                         _ if !ok => (401, "{}".to_string()),
+                        // The League client: who is signed in to it, its region, and the ranked
+                        // stats of any player (none for a player of another region).
+                        "/lol-summoner/v1/current-summoner" if league_auth => match (me, &my_league) {
+                            (Some(p), Some(_)) => (200, format!("{{\"gameName\":\"Sample\",\"puuid\":\"{}\",\"summonerLevel\":30}}", p.puuid)),
+                            _ => (404, "{\"errorCode\":\"RPC_ERROR\"}".to_string()),
+                        },
+                        "/riotclient/region-locale" if league_auth => match &my_league {
+                            Some(l) => (200, format!("{{\"locale\":\"en_GB\",\"region\":\"{}\",\"webLanguage\":\"en\",\"webRegion\":\"euw\"}}", l.region)),
+                            None => (404, "{}".to_string()),
+                        },
+                        p if league_auth && p.starts_with("/lol-ranked/v1/ranked-stats/") => {
+                            let id = &p["/lol-ranked/v1/ranked-stats/".len()..];
+                            let them = st.players.iter().find(|x| x.puuid == id).and_then(|x| x.league.clone());
+                            let here = them.filter(|t| my_league.as_ref().is_some_and(|m| m.region == t.region));
+                            let queue = |name: &str, rank: Option<(&str, &str, u32)>| rank.map(|(tier, division, lp)| format!(
+                                "{{\"queueType\":\"{name}\",\"tier\":\"{tier}\",\"division\":\"{division}\",\"leaguePoints\":{lp},\"wins\":12,\"losses\":9,\"isProvisional\":false}}"
+                            ));
+                            let queues: Vec<String> = here
+                                .map(|t| [queue("RANKED_SOLO_5x5", t.solo), queue("RANKED_FLEX_SR", Some(("SILVER", "I", 3))), queue("RANKED_TFT", t.tft)])
+                                .into_iter()
+                                .flatten()
+                                .flatten()
+                                .collect();
+                            (200, format!("{{\"queues\":[{}],\"seasons\":{{}}}}", queues.join(",")))
+                        }
+                        _ if league_auth => (404, "{}".to_string()),
                         "/entitlements/v1/token" if st.hold_sign_in => (404, "{}".to_string()),
                         "/entitlements/v1/token" => match me {
                             Some(p) => (200, format!(
@@ -1821,6 +1862,7 @@ impl FakeRiotApi {
         // The stand-in client writes the lockfile when it starts, naming this API.
         let lockfile = h.root.join("lockfile");
         h.set_env("FAKERIOT_LOCK", &format!("{port}:{LOCK_PASSWORD}:http"));
+        h.set_env("FAKERIOT_LEAGUE_LOCK", &format!("{port}:{LEAGUE_PASSWORD}:http"));
         let log = h.root.join("ShooterGame.log");
         std::fs::write(
             &log,
@@ -1836,7 +1878,31 @@ impl FakeRiotApi {
     fn player(&self, username: &str, puuid: &str, matches: Vec<(&'static str, u32, u32)>) {
         let mut st = self.state.lock().unwrap();
         st.players.retain(|p| p.username != username);
-        st.players.push(Player { username: username.into(), puuid: puuid.into(), matches });
+        let league = st.players.iter().find(|p| p.username == username).and_then(|p| p.league.clone());
+        st.players.retain(|p| p.username != username);
+        st.players.push(Player { username: username.into(), puuid: puuid.into(), matches, league });
+    }
+
+    /// Makes `username` (a player already known) a League player.
+    fn league(&self, username: &str, league: LeaguePlayer) {
+        let mut st = self.state.lock().unwrap();
+        st.players.iter_mut().filter(|p| p.username == username).for_each(|p| p.league = Some(league.clone()));
+    }
+
+    /// Requests for `puuid`'s League ranks so far, and whether each carried the right password.
+    fn ranked_stats_of(&self, puuid: &str) -> Vec<bool> {
+        let st = self.state.lock().unwrap();
+        st.requests.iter().filter(|(p, _)| *p == format!("/lol-ranked/v1/ranked-stats/{puuid}")).map(|r| r.1).collect()
+    }
+
+    /// Starts the League client, as the Riot Client does after sign-in when League or TFT is to
+    /// open; it runs from its own folder and names this API in its lockfile.
+    fn league_client(&self, h: &Harness) -> Child {
+        let exe = h.root.join(r"Riot Games\League of Legends\LeagueClient.exe");
+        if !exe.exists() {
+            copy(FAKE, &exe);
+        }
+        h.spawn(&exe, &[])
     }
 
     /// Requests for `puuid`'s match history so far, and whether each carried the right tokens.
@@ -1858,6 +1924,25 @@ impl Harness {
             let _ = RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 &HSTRING::from(format!(r"{}\Ranks", self.reg_key())),
+                &HSTRING::from(nickname.to_lowercase()),
+                REG_SZ.0,
+                Some(wide.as_ptr() as *const _),
+                (wide.len() * 2) as u32,
+            );
+        }
+    }
+
+    /// The League record kept for `nickname`.
+    fn league_record(&self, nickname: &str) -> Option<String> {
+        self.get(&format!(r"{}\LeagueRanks", self.reg_key()), &nickname.to_lowercase())
+    }
+
+    fn set_league_record(&self, nickname: &str, record: &str) {
+        let wide: Vec<u16> = record.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let _ = RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(format!(r"{}\LeagueRanks", self.reg_key())),
                 &HSTRING::from(nickname.to_lowercase()),
                 REG_SZ.0,
                 Some(wide.as_ptr() as *const _),
@@ -1923,6 +2008,89 @@ fn each_account_shows_its_rank_once_it_has_signed_in() {
     h.press("Click again to remove \u{201C}Main\u{201D}");
     assert!(wait(5, || !h.has("Sign in to Main")));
     assert!(h.rank_record("Main").is_none());
+}
+
+#[test]
+fn league_and_tft_ranks_show_for_the_game_chosen() {
+    let mut h = Harness::new("leagueranks");
+    let riot = FakeRiotApi::start(&mut h);
+    // A PC with League but not VALORANT: there is no VALORANT log, so no VALORANT rank is read,
+    // but each account's player id is still learned.
+    h.set_env("ACCOUNTSWITCHER_VALORANT_LOG", &h.root.join("no-valorant.log").display().to_string());
+    riot.player("sample-daily", DAILY_ID, vec![]);
+    riot.league(
+        "sample-daily",
+        LeaguePlayer { region: "EUW", solo: Some(("GOLD", "II", 45)), tft: Some(("MASTER", "I", 312)) },
+    );
+    riot.player("sample-alt", SMURF_ID, vec![]);
+    // Smurf has never played TFT ranked.
+    riot.league("sample-alt", LeaguePlayer { region: "EUW", solo: Some(("EMERALD", "IV", 12)), tft: None });
+    // Far plays on another region, which this League client can't read: it is never asked about.
+    riot.player("sample-far", STRANGER_ID, vec![]);
+    riot.league("sample-far", LeaguePlayer { region: "NA", solo: Some(("IRON", "IV", 0)), tft: None });
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.add_account("Smurf", "sample-alt", "made-up-2");
+    h.add_account("Far", "sample-far", "made-up-3");
+    h.set_rank_record("Far", &format!("{STRANGER_ID} na"));
+    h.set_league_record("Far", "NA 2.1.50 -");
+    h.set_string("LaunchAfterSignIn", "league_of_legends.live");
+    h.launch(&["--open"]);
+
+    h.press("Sign in to Daily");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
+    // The Riot Client opens League once signed in; its ranks are read when it has signed in too.
+    let _league = riot.league_client(&h);
+    assert!(wait(60, || h.league_record("Daily").is_some()), "no League rank was read");
+    assert_eq!(h.league_record("Daily").unwrap(), "EUW 4.2.45 8.0.312");
+    assert_eq!(h.rank_record("Daily").unwrap(), format!("{DAILY_ID} eu"), "no VALORANT rank without VALORANT");
+    assert!(riot.ranked_stats_of(DAILY_ID).iter().all(|ok| *ok), "a request went without the client's password");
+    assert!(riot.ranked_stats_of(STRANGER_ID).is_empty(), "a player of another region was asked about");
+    assert_eq!(h.league_record("Far").unwrap(), "NA 2.1.50 -");
+
+    // Each row shows the rank of the game chosen.
+    h.reopen();
+    assert_eq!(h.row_value("Daily"), "Last used, Gold 2, 45 LP");
+    assert_eq!(h.row_value("Smurf"), "", "not read yet");
+    assert_eq!(h.row_value("Far"), "Bronze 1, 50 LP");
+    h.choose_launch("Teamfight Tactics");
+    assert!(wait(5, || h.row_value("Daily") == "Last used, Master, 312 LP"), "{}", h.row_value("Daily"));
+    assert_eq!(h.row_value("Far"), "", "Far's TFT rank was never read");
+    h.choose_launch("Valorant");
+    assert!(wait(5, || h.row_value("Daily") == "Last used"), "{}", h.row_value("Daily"));
+
+    // Signed in as Smurf (TFT chosen), Daily's ranks are read through Smurf's League client too.
+    h.choose_launch("Teamfight Tactics");
+    riot.league(
+        "sample-daily",
+        LeaguePlayer { region: "EUW", solo: Some(("GOLD", "I", 10)), tft: Some(("MASTER", "I", 330)) },
+    );
+    h.press("Sign in to Smurf");
+    assert!(wait(60, || h.record("signin.txt").lines().count() == 2), "nothing was submitted");
+    let _league = riot.league_client(&h);
+    assert!(wait(60, || h.league_record("Smurf").is_some()), "no League rank was read for Smurf");
+    assert_eq!(h.league_record("Smurf").unwrap(), "EUW 6.4.12 0.0.0");
+    assert!(wait(10, || h.league_record("Daily").as_deref() == Some("EUW 4.1.10 8.0.330")));
+    assert!(riot.ranked_stats_of(STRANGER_ID).is_empty(), "a player of another region was asked about");
+    h.reopen();
+    assert_eq!(h.row_value("Smurf"), "Last used, Unranked");
+    assert_eq!(h.row_value("Daily"), "Master, 330 LP");
+    let shown = format!("{:?} {}", h.controls(), h.status());
+    assert!(!shown.contains(LEAGUE_PASSWORD) && !shown.contains(LOCK_PASSWORD));
+
+    // A renamed account keeps its League ranks; a removed one takes them along.
+    h.press("Edit Daily");
+    assert!(wait(5, || h.view().as_deref() == Some("Edit account")));
+    h.type_into(0, "Main");
+    h.press("Save");
+    assert!(wait(5, || h.has("Sign in to Main")), "{:?}", h.names());
+    assert_eq!(h.league_record("Main").as_deref(), Some("EUW 4.1.10 8.0.330"));
+    assert!(h.league_record("Daily").is_none());
+    h.press("Edit Main");
+    assert!(wait(5, || h.has("Remove \u{201C}Main\u{201D}")));
+    h.press("Remove \u{201C}Main\u{201D}");
+    h.press("Click again to remove \u{201C}Main\u{201D}");
+    assert!(wait(5, || !h.has("Sign in to Main")));
+    assert!(h.league_record("Main").is_none());
 }
 
 #[test]

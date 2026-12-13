@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use accountswitcher::rank::Rank;
+use accountswitcher::rank::{Ladder, Rank};
 use accountswitcher::riot::LAUNCH_TARGETS;
 
 use windows::Win32::System::Com::*;
@@ -128,6 +128,8 @@ fn account(nickname: &str, username: &str, rank: Option<(u32, u32)>, tags: &[&st
         username: username.into(),
         known: rank.is_some(),
         rank: rank.map(|(tier, rr)| Rank { tier, rr }),
+        solo: None,
+        tft: None,
         tags: tags.iter().map(|t| t.to_string()).collect(),
     }
 }
@@ -141,6 +143,9 @@ fn sample() -> Ui {
         account("Chill TFT", "sample-tft", None, &["TFT"]),
         account("Smurf", "sample-alt", Some((0, 0)), &[]),
     ];
+    // League and TFT ranks, shown while their game is chosen: Gold II and Platinum IV.
+    ui.accounts[2].solo = Some(Ladder { tier: 4, division: 2, lp: 45 });
+    ui.accounts[3].tft = Some(Ladder { tier: 5, division: 4, lp: 12 });
     ui.last = Some("Smurf".into());
     ui.accent = 1;
     ui.startup = true;

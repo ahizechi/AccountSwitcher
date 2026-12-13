@@ -1,4 +1,5 @@
-//! Each saved account's VALORANT rank, read through the Riot Client running on this PC.
+//! Each saved account's VALORANT, League of Legends and TFT ranks, read through the Riot and League
+//! clients running on this PC.
 //!
 //! While someone is signed in, the client's local API (its port and password are in its lockfile)
 //! hands out that player's tokens and player id (PUUID). With them, Riot's player-data host
@@ -9,8 +10,8 @@
 //!
 //! Tokens and the lockfile password stay in memory, are never shown or logged, go only to
 //! 127.0.0.1 and Riot's `pd`/`shared` hosts for the player's shard, and are wiped when dropped.
-//! What is kept, per account in the registry: the player id, its shard, the rank and when it was
-//! read.
+//! What is kept, per account in the registry: the player id, its shard and the VALORANT rank; and
+//! apart, its League region and League and TFT ranks.
 
 use std::time::Duration;
 
@@ -87,6 +88,158 @@ impl Rank {
     }
 }
 
+/// What an account row shows of a rank: an icon (a VALORANT tier, or `LEAGUE_ICONS` plus a League
+/// tier), the line under the name, and what a screen reader hears. Unranked has no icon or line,
+/// but is still spoken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Badge {
+    pub icon: Option<u32>,
+    pub label: Option<String>,
+    pub spoken: Option<String>,
+}
+
+impl Rank {
+    pub fn badge(&self) -> Badge {
+        Badge { icon: (self.tier > 0).then_some(self.tier), label: self.rr_label(), spoken: self.spoken() }
+    }
+}
+
+/// League of Legends' and TFT's tiers, as the League client names them (0 is unranked).
+const LEAGUE_TIERS: &[&str] = &[
+    "Unranked",
+    "Iron",
+    "Bronze",
+    "Silver",
+    "Gold",
+    "Platinum",
+    "Emerald",
+    "Diamond",
+    "Master",
+    "Grandmaster",
+    "Challenger",
+];
+/// The first tier with no divisions.
+const MASTER: u32 = 8;
+/// League icons are numbered from here, after VALORANT's tiers: `LEAGUE_ICONS + tier`.
+pub const LEAGUE_ICONS: u32 = 100;
+
+/// A League of Legends or TFT rank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ladder {
+    /// 1 (Iron) to 10 (Challenger); 0 is unranked.
+    pub tier: u32,
+    /// 1 (I) to 4 (IV); 0 from Master up.
+    pub division: u32,
+    /// League points.
+    pub lp: u32,
+}
+
+impl Ladder {
+    const UNRANKED: Ladder = Ladder { tier: 0, division: 0, lp: 0 };
+
+    /// One queue of the League client's ranked stats: `tier` "GOLD", `division` "II",
+    /// `leaguePoints` 45. No tier (placements, never played) is unranked.
+    fn from_queue(q: &json::Value) -> Option<Ladder> {
+        let tier = q.get("tier").and_then(json::Value::str).unwrap_or("");
+        if ["", "NONE", "UNRANKED"].iter().any(|u| u.eq_ignore_ascii_case(tier)) {
+            return Some(Ladder::UNRANKED);
+        }
+        let tier = LEAGUE_TIERS.iter().position(|t| t.eq_ignore_ascii_case(tier)).filter(|t| *t > 0)? as u32;
+        let division = match q.get("division").and_then(json::Value::str).unwrap_or("") {
+            _ if tier >= MASTER => 0,
+            "I" => 1,
+            "II" => 2,
+            "III" => 3,
+            "IV" => 4,
+            _ => return None,
+        };
+        let lp = u32::try_from(q.get("leaguePoints")?.u64()?).ok()?;
+        Some(Ladder { tier, division, lp })
+    }
+
+    /// "II · 45 LP" under the name (the icon shows the tier); "312 LP" from Master up.
+    pub fn label(&self) -> Option<String> {
+        const ROMAN: [&str; 5] = ["", "I", "II", "III", "IV"];
+        match self.tier {
+            0 => None,
+            t if t >= MASTER => Some(format!("{} LP", self.lp)),
+            _ => Some(format!("{} \u{00B7} {} LP", ROMAN.get(self.division as usize)?, self.lp)),
+        }
+    }
+
+    /// As a screen reader says it: "Gold 2, 45 LP", "Master, 312 LP" or "Unranked".
+    pub fn spoken(&self) -> Option<String> {
+        let name = LEAGUE_TIERS.get(self.tier as usize)?;
+        Some(match (self.tier, self.label()) {
+            (0, _) | (_, None) => name.to_string(),
+            (t, Some(_)) if t >= MASTER => format!("{name}, {} LP", self.lp),
+            _ => format!("{name} {}, {} LP", self.division, self.lp),
+        })
+    }
+
+    pub fn badge(&self) -> Badge {
+        Badge { icon: (self.tier > 0).then_some(LEAGUE_ICONS + self.tier), label: self.label(), spoken: self.spoken() }
+    }
+
+    /// "<tier>.<division>.<lp>" as kept.
+    fn text(&self) -> String {
+        format!("{}.{}.{}", self.tier, self.division, self.lp)
+    }
+
+    fn parse(text: &str) -> Option<Ladder> {
+        let mut n = text.split('.').map(|p| p.parse::<u32>().ok());
+        let l = Ladder { tier: n.next()??, division: n.next()??, lp: n.next()?? };
+        (n.next().is_none() && (l.tier as usize) < LEAGUE_TIERS.len() && l.division <= 4).then_some(l)
+    }
+}
+
+/// What is kept about one account's League of Legends and TFT ranks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeagueRecord {
+    /// The League region its player is on ("EUW"): only the League client of that region can read it.
+    pub region: String,
+    /// Ranked Solo/Duo.
+    pub solo: Option<Ladder>,
+    /// Ranked TFT.
+    pub tft: Option<Ladder>,
+}
+
+/// A League region as the League client names it: a few capital letters and digits.
+fn plain_region(s: &str) -> bool {
+    (2..=6).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+impl LeagueRecord {
+    /// "<region> <solo> <tft>", each rank as `Ladder::text` or "-" when not read.
+    fn text(&self) -> String {
+        let r = |l: &Option<Ladder>| l.map_or("-".to_string(), |l| l.text());
+        format!("{} {} {}", self.region, r(&self.solo), r(&self.tft))
+    }
+
+    fn parse(text: &str) -> Option<LeagueRecord> {
+        let mut parts = text.split(' ');
+        let region = parts.next().filter(|r| plain_region(r))?.to_string();
+        let rank = |p: Option<&str>| match p? {
+            "-" => Some(None),
+            p => Ladder::parse(p).map(Some),
+        };
+        let (solo, tft) = (rank(parts.next())?, rank(parts.next())?);
+        parts.next().is_none().then_some(LeagueRecord { region, solo, tft })
+    }
+}
+
+/// The registry subkey holding each account's League record, named like `KEY`'s.
+const LEAGUE_KEY: &str = "LeagueRanks";
+
+/// The saved League record of `nickname`.
+pub fn load_league(nickname: &str) -> Option<LeagueRecord> {
+    LeagueRecord::parse(&prefs::get_string_in(LEAGUE_KEY, &nickname.to_lowercase())?)
+}
+
+pub fn save_league(nickname: &str, record: &LeagueRecord) {
+    prefs::set_string_in(LEAGUE_KEY, &nickname.to_lowercase(), &record.text());
+}
+
 /// What is kept about one account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
@@ -132,19 +285,24 @@ pub fn save(nickname: &str, record: &Record) {
     prefs::set_string_in(KEY, &nickname.to_lowercase(), &record.text());
 }
 
-/// Forgets `nickname`'s record (the account was removed).
+/// Forgets `nickname`'s records (the account was removed, or its player id went to another).
 pub fn forget(nickname: &str) {
     prefs::delete_in(KEY, &nickname.to_lowercase());
+    prefs::delete_in(LEAGUE_KEY, &nickname.to_lowercase());
 }
 
-/// Moves `old`'s record to `new` (the account was renamed).
+/// Moves `old`'s records to `new` (the account was renamed, or its player id went to `new`).
 pub fn rename(old: &str, new: &str) {
     if old.to_lowercase() == new.to_lowercase() {
         return;
     }
-    match load(old) {
-        Some(r) => save(new, &r),
-        None => forget(new),
+    let (record, league) = (load(old), load_league(old));
+    forget(new);
+    if let Some(r) = record {
+        save(new, &r);
+    }
+    if let Some(l) = league {
+        save_league(new, &l);
     }
     forget(old);
 }
@@ -186,9 +344,9 @@ fn base64(data: &[u8]) -> Hidden {
     Hidden(out)
 }
 
-/// The Riot Client's local API, from its lockfile (`name:pid:port:password:protocol`). The file
-/// counts only while the process it names is a Riot Client process in the client's folder: a
-/// client that crashed leaves it behind, and its port may belong to another program by now.
+/// A Riot or League client's local API, from its lockfile (`name:pid:port:password:protocol`). The
+/// file counts only while the process it names is that client's, in the client's folder: a client
+/// that crashed leaves it behind, and its port may belong to another program by now.
 struct Local {
     port: u16,
     /// "Authorization: Basic ..." for the API.
@@ -201,15 +359,33 @@ pub fn client_running() -> bool {
     Local::find().is_some()
 }
 
+/// The League client's processes, which run from its install folder; it writes its lockfile there.
+const LEAGUE_EXES: &[&str] = &["LeagueClient.exe", "LeagueClientUx.exe"];
+
 impl Local {
+    /// The Riot Client's local API.
     fn find() -> Option<Local> {
-        let text = Hidden(std::fs::read_to_string(profile::riot_lockfile()?).ok()?);
+        let dir = riot::client_path().and_then(|exe| riot::client_dir(&exe))?;
+        Local::from_lockfile(&profile::riot_lockfile()?, riot::CLIENT_EXES, &dir)
+    }
+
+    /// The League client's local API, while a League client of this Windows session runs.
+    fn league() -> Option<Local> {
+        let running = procs::scan(|n| LEAGUE_EXES.iter().any(|x| x.eq_ignore_ascii_case(n)));
+        running.into_iter().filter(procs::Process::in_this_session).find_map(|p| {
+            let dir = p.image.as_deref()?.parent()?;
+            Local::from_lockfile(&dir.join("lockfile"), LEAGUE_EXES, dir)
+        })
+    }
+
+    /// The API a lockfile names, while the process it names is one of `exes` inside `dir`.
+    fn from_lockfile(path: &std::path::Path, exes: &[&str], dir: &std::path::Path) -> Option<Local> {
+        let text = Hidden(std::fs::read_to_string(path).ok()?);
         let line = text.0.trim();
         let mut fields = line.rsplitn(5, ':');
         let (protocol, password, port, pid) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
-        let dir = riot::client_path().and_then(|exe| riot::client_dir(&exe))?;
         let owner = procs::by_pid(pid.parse().ok()?)?;
-        if !owner.is(riot::CLIENT_EXES) || !owner.inside(&dir) {
+        if !owner.is(exes) || !owner.inside(dir) {
             return None;
         }
         let tls = match protocol {
@@ -266,8 +442,9 @@ fn scrub(mut v: json::Value) {
 pub struct SignedIn {
     pub puuid: String,
     pub shard: String,
-    /// The headers every player-data request carries (tokens included).
-    headers: Hidden,
+    /// The headers every player-data request carries (tokens included); None when VALORANT's
+    /// version can't be told (it never ran on this PC), so its ranks can't be read.
+    headers: Option<Hidden>,
     /// The login name the client reports for this player, when it reports one.
     username: Option<String>,
 }
@@ -348,22 +525,22 @@ impl SignedIn {
             (Some(r), _) => r,
             (None, s) => s?,
         };
-        let version = running.or(logged)?;
-        if !version.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
-            return None;
-        }
+        let version =
+            running.or(logged).filter(|v| v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'));
         let username = local.get(session, "/rso-auth/v1/authorization/userinfo").as_ref().and_then(username_in);
-        let headers = joined(&[
-            "Authorization: Bearer ",
-            &access.0,
-            "\r\nX-Riot-Entitlements-JWT: ",
-            &entitlement.0,
-            "\r\nX-Riot-ClientPlatform: ",
-            CLIENT_PLATFORM,
-            "\r\nX-Riot-ClientVersion: ",
-            &version,
-            "\r\n",
-        ]);
+        let headers = version.map(|version| {
+            joined(&[
+                "Authorization: Bearer ",
+                &access.0,
+                "\r\nX-Riot-Entitlements-JWT: ",
+                &entitlement.0,
+                "\r\nX-Riot-ClientPlatform: ",
+                CLIENT_PLATFORM,
+                "\r\nX-Riot-ClientVersion: ",
+                &version,
+                "\r\n",
+            ])
+        });
         Some(SignedIn { puuid, shard: shard.to_string(), headers, username })
     }
 
@@ -374,6 +551,7 @@ impl SignedIn {
 
     /// GET `path` from Riot's `kind` host (`pd` or `shared`) for `shard`.
     fn riot(&self, session: &http::Session, kind: &str, shard: &str, path: &str) -> Option<json::Value> {
+        let headers = self.headers.as_ref()?;
         if !SHARDS.contains(&shard) || !["pd", "shared"].contains(&kind) {
             return None;
         }
@@ -382,7 +560,7 @@ impl SignedIn {
             Some(port) => ("127.0.0.1".to_string(), port, Tls::Plain),
             None => (host, 443, Tls::Checked),
         };
-        let r = http::Request { host: &host, port, path, headers: &self.headers.0, tls, limit: MAX_ANSWER };
+        let r = http::Request { host: &host, port, path, headers: &headers.0, tls, limit: MAX_ANSWER };
         parse(session.get(&r).ok()?)
     }
 
@@ -418,6 +596,51 @@ impl SignedIn {
     }
 }
 
+/// The League client while someone is signed in to it.
+struct LeagueIn {
+    local: Local,
+    /// The player signed in.
+    puuid: String,
+    /// The region it plays on, whose players it can read.
+    region: String,
+}
+
+impl LeagueIn {
+    fn now(session: &http::Session) -> Option<LeagueIn> {
+        let local = Local::league()?;
+        let me = local.get(session, "/lol-summoner/v1/current-summoner")?;
+        let puuid = me.get("puuid")?.str().filter(|p| plain_puuid(p))?.to_ascii_lowercase();
+        let place = local.get(session, "/riotclient/region-locale")?;
+        let region = place.get("region")?.str()?.to_ascii_uppercase();
+        plain_region(&region).then_some(LeagueIn { local, puuid, region })
+    }
+
+    /// The Solo/Duo and TFT ranks of the player `puuid` (on this client's region). A queue the
+    /// answer leaves out was never played: unranked.
+    fn ranks_of(&self, session: &http::Session, puuid: &str) -> Option<(Ladder, Ladder)> {
+        if !plain_puuid(puuid) {
+            return None;
+        }
+        let stats = self.local.get(session, &format!("/lol-ranked/v1/ranked-stats/{puuid}"))?;
+        let (queues, map) = (stats.get("queues"), stats.get("queueMap"));
+        if queues.is_none() && map.is_none() {
+            return None;
+        }
+        let queue = |name: &str| {
+            let listed = queues
+                .map(json::Value::array)
+                .unwrap_or_default()
+                .iter()
+                .find(|q| q.get("queueType").and_then(json::Value::str) == Some(name));
+            match listed.or_else(|| map?.get(name)) {
+                Some(q) => Ladder::from_queue(q),
+                None => Some(Ladder::UNRANKED),
+            }
+        };
+        Some((queue("RANKED_SOLO_5x5")?, queue("RANKED_TFT")?))
+    }
+}
+
 /// A player whose rank was looked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -436,33 +659,46 @@ pub struct Reading {
     pub matches_username: bool,
     /// The other players asked about.
     pub others: Vec<Found>,
+    /// What the League client said, when one was signed in.
+    pub league: Option<LeagueReading>,
 }
 
-/// Reads the ranks of the player signed in to the Riot Client and of `known` players
-/// (`(puuid, shard)`). `wait`ing, it asks every few seconds until someone is signed in or the
-/// time is up, while `still_wanted` holds. `username` is the login a switch just used.
+/// What one look at the League client found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeagueReading {
+    /// The player signed in to it.
+    pub puuid: String,
+    /// Its region.
+    pub region: String,
+    /// The players it answered for, the signed-in one included: (puuid, Solo/Duo, TFT).
+    pub ranks: Vec<(String, Ladder, Ladder)>,
+}
+
+/// A saved player whose ranks can be read.
+pub struct Known {
+    pub puuid: String,
+    /// Its VALORANT shard.
+    pub shard: String,
+    /// Its League region, once it was signed in to the League client.
+    pub region: Option<String>,
+}
+
+/// Reads the ranks of the player signed in to the Riot Client and of `known` players, and from
+/// the League client too when one is signed in. `wait`ing, it asks every few seconds until someone
+/// is signed in to the Riot Client or the time is up, then up to `league_wait` more for the League
+/// client (a switch that opens League or TFT), while `still_wanted` holds. `username` is the login
+/// a switch just used.
 pub fn read(
-    known: &[(String, String)],
+    known: &[Known],
     username: Option<&str>,
     wait: Duration,
+    league_wait: Duration,
     still_wanted: impl Fn() -> bool,
 ) -> Option<Reading> {
     let session = http::Session::new("AccountSwitcher", false).ok()?;
     // Riot's own hosts go through the PC's proxy, like the game's requests.
     let riot = http::Session::new("AccountSwitcher", true).ok()?;
-    let end = std::time::Instant::now() + wait;
-    let me = loop {
-        if !still_wanted() {
-            return None;
-        }
-        if let Some(me) = SignedIn::now(&session) {
-            break me;
-        }
-        if std::time::Instant::now() + POLL > end {
-            return None;
-        }
-        std::thread::sleep(POLL);
-    };
+    let me = until(wait, &still_wanted, || SignedIn::now(&session))?;
     if !still_wanted() {
         return None;
     }
@@ -472,8 +708,46 @@ pub fn read(
         Found { puuid: me.puuid.clone(), shard: me.shard.clone(), rank: me.rank_of(&riot, &me.puuid, &me.shard, act) };
     let others = known
         .iter()
-        .filter(|(p, _)| *p != me.puuid)
-        .map(|(p, s)| Found { puuid: p.clone(), shard: s.clone(), rank: me.rank_of(&riot, p, s, act) })
+        .filter(|k| k.puuid != me.puuid)
+        .map(|k| Found {
+            puuid: k.puuid.clone(),
+            shard: k.shard.clone(),
+            rank: me.rank_of(&riot, &k.puuid, &k.shard, act),
+        })
         .collect();
-    Some(Reading { matches_username: username.is_none_or(|u| me.could_be(u)), signed_in, others })
+    // After a switch, the League client signs in a while after the Riot Client: wait for it to
+    // hold the same player.
+    let league = match league_wait.is_zero() {
+        true => LeagueIn::now(&session),
+        false => until(league_wait, &still_wanted, || LeagueIn::now(&session).filter(|l| l.puuid == me.puuid)),
+    };
+    if !still_wanted() {
+        return None;
+    }
+    let league = league.map(|l| {
+        let same_region = known.iter().filter(|k| k.puuid != l.puuid && k.region.as_deref() == Some(&l.region));
+        let ranks = std::iter::once(l.puuid.as_str())
+            .chain(same_region.map(|k| k.puuid.as_str()))
+            .filter_map(|p| l.ranks_of(&session, p).map(|(solo, tft)| (p.to_string(), solo, tft)))
+            .collect();
+        LeagueReading { puuid: l.puuid.clone(), region: l.region.clone(), ranks }
+    });
+    Some(Reading { matches_username: username.is_none_or(|u| me.could_be(u)), signed_in, others, league })
+}
+
+/// `look`'s first answer, asking every few seconds for up to `wait` while `still_wanted` holds.
+fn until<T>(wait: Duration, still_wanted: &impl Fn() -> bool, look: impl Fn() -> Option<T>) -> Option<T> {
+    let end = std::time::Instant::now() + wait;
+    loop {
+        if !still_wanted() {
+            return None;
+        }
+        if let Some(found) = look() {
+            return Some(found);
+        }
+        if std::time::Instant::now() + POLL > end {
+            return None;
+        }
+        std::thread::sleep(POLL);
+    }
 }

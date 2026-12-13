@@ -154,7 +154,7 @@ fn set_tags(old: &str, new: &str, tags: &[String]) {
 //
 // A saved account lives in five places: its credential (nickname, username, password), its place
 // in `AccountOrder`, its game tags in `AccountTags`, `LastAccount` when it was the last one signed
-// in to, and its player id and rank under `Ranks`. Only these functions change them, so the five
+// in to, its player id and VALORANT rank under `Ranks`, and its League ranks under `LeagueRanks`. Only these functions change them, so the five
 // stay in step, and they all
 // match nicknames the one way Credential Manager does: ignoring case.
 
@@ -171,6 +171,8 @@ pub struct Saved {
     pub tags: Vec<String>,
     /// Its player id, and its rank once one was read.
     pub record: Option<rank::Record>,
+    /// Its League region and League and TFT ranks, once it was signed in to the League client.
+    pub league: Option<rank::LeagueRecord>,
 }
 
 /// Every saved account, in the player's order, and the nickname of the one last signed in to.
@@ -181,6 +183,7 @@ pub fn list(store: &Store) -> (Vec<Saved>, Option<String>) {
         .into_iter()
         .map(|a| Saved {
             record: rank::load(&a.nickname),
+            league: rank::load_league(&a.nickname),
             tags: tags_in(&tags, &a.nickname),
             nickname: a.nickname,
             username: a.username,
@@ -258,18 +261,19 @@ pub fn set_last(nickname: &str) {
 /// switched to, if the read still belongs to that switch) unless the client names a different
 /// login, taking it from any account that had it. When the client names no login, someone else
 /// signing in by hand during the switch is taken for `bind`; the next switch to either account
-/// puts that right. Every rank read is kept with the account whose id it is.
+/// puts that right. Every rank read, of any game, is kept with the account whose id it is.
 pub fn keep_ranks(store: &Store, reading: &rank::Reading, bind: Option<&str>) {
     let saved: Vec<String> = store.list().into_iter().map(|a| a.nickname).collect();
     let owner = |puuid: &str| saved.iter().find(|n| rank::load(n).is_some_and(|r| r.puuid == puuid)).cloned();
     let me = &reading.signed_in;
     let bind = bind.filter(|_| reading.matches_username).and_then(|b| saved.iter().find(|n| same(n, b)));
     if let Some(nickname) = bind.filter(|n| rank::load(n).is_none_or(|r| r.puuid != me.puuid)) {
-        let previous = owner(&me.puuid);
-        let rank = previous.as_deref().and_then(rank::load).and_then(|r| r.rank);
-        if let Some(previous) = previous {
-            rank::forget(&previous);
+        // What was kept for this player (ranks of every game) goes with its id.
+        match owner(&me.puuid) {
+            Some(previous) => rank::rename(&previous, nickname),
+            None => rank::forget(nickname),
         }
+        let rank = rank::load(nickname).and_then(|r| r.rank);
         rank::save(nickname, &rank::Record { puuid: me.puuid.clone(), shard: me.shard.clone(), rank });
     }
     for found in std::iter::once(me).chain(&reading.others) {
@@ -282,5 +286,17 @@ pub fn keep_ranks(store: &Store, reading: &rank::Reading, bind: Option<&str>) {
             record.rank = found.rank;
         }
         rank::save(&nickname, &record);
+    }
+    // The League client's region is learned for the player signed in to it; the others it read were
+    // asked for because their region was already known.
+    let Some(league) = &reading.league else { return };
+    for (puuid, solo, tft) in &league.ranks {
+        let Some(nickname) = owner(puuid) else { continue };
+        let region = match rank::load_league(&nickname) {
+            _ if *puuid == league.puuid => league.region.clone(),
+            Some(kept) => kept.region,
+            None => continue,
+        };
+        rank::save_league(&nickname, &rank::LeagueRecord { region, solo: Some(*solo), tft: Some(*tft) });
     }
 }

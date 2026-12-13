@@ -188,6 +188,8 @@ pub fn load(app: &mut App) {
         .map(|a| Account {
             known: a.record.is_some(),
             rank: a.record.and_then(|r| r.rank),
+            solo: a.league.as_ref().and_then(|l| l.solo),
+            tft: a.league.and_then(|l| l.tft),
             tags: a.tags,
             nickname: a.nickname,
             username: a.username,

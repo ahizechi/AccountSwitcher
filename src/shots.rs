@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use accountswitcher::rank::Rank;
+use accountswitcher::rank::{Ladder, Rank};
 
 use windows::core::{GUID, HSTRING};
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
@@ -15,7 +15,21 @@ use crate::gfx::{Gfx, Paint, Rgb, Theme};
 use crate::panel::{Account, Act, Drag, Form, Menu, Ui, Updates, View, FOOT_H, ROWS_TOP, WIDTH};
 
 fn account(nickname: &str, username: &str) -> Account {
-    Account { nickname: nickname.into(), username: username.into(), known: false, rank: None, tags: Vec::new() }
+    Account {
+        nickname: nickname.into(),
+        username: username.into(),
+        known: false,
+        rank: None,
+        solo: None,
+        tft: None,
+        tags: Vec::new(),
+    }
+}
+
+/// `a` with League (Solo/Duo) and TFT ranks: (tier, division, LP).
+fn league(a: Account, solo: (u32, u32, u32), tft: (u32, u32, u32)) -> Account {
+    let ladder = |(tier, division, lp)| Some(Ladder { tier, division, lp });
+    Account { known: true, solo: ladder(solo), tft: ladder(tft), ..a }
 }
 
 fn ranked(nickname: &str, username: &str, tier: u32, rr: u32) -> Account {
@@ -31,11 +45,11 @@ fn sample() -> Ui {
     let mut ui = Ui::new();
     ui.accounts = vec![
         tagged(ranked("Daily", "sample-daily", 13, 45), &["VAL"]),
-        ranked("Smurf", "sample-alt", 0, 0),
+        league(ranked("Smurf", "sample-alt", 0, 0), (4, 2, 45), (0, 0, 0)),
         tagged(ranked("Ranked grind", "sample-grind", 25, 112), &["VAL"]),
         account("Unrated with friends", "a-long-sample-username-2026"),
         // Shown only while League of Legends is chosen.
-        tagged(account("Flex queue", "sample-flex"), &["LOL", "TFT"]),
+        tagged(league(account("Flex queue", "sample-flex"), (6, 4, 12), (9, 0, 312)), &["LOL", "TFT"]),
     ];
     ui.updates = Updates::Idle;
     ui.last = Some("Smurf".into());
@@ -369,6 +383,23 @@ pub fn run(dir: &str) {
     u.menu = Some(Menu::Launch);
     u.hover = Some(Act::Launch(1));
     shots.push(("51-launch-menu-league", u, dark, 1.0));
+    // League and TFT ranks: the chosen game's rank in each row; with the Riot Client alone, the
+    // rank of the game an account is tagged for.
+    let mut u = sample();
+    u.launch = Some("teamfighttactics.live".into());
+    shots.push(("52-main-tft", u, dark, 1.0));
+    let mut u = sample();
+    u.launch = Some("league_of_legends.live".into());
+    u.appearance = 1;
+    u.show_usernames = false;
+    shots.push(("53-main-league-light-no-usernames", u, light, 1.0));
+    let mut u = sample();
+    u.launch = None;
+    u.accounts[4].tags = vec!["TFT".into()];
+    shots.push(("54-main-riot-client", u, dark, 1.0));
+    let mut u = sample();
+    u.launch = Some("league_of_legends.live".into());
+    shots.push(("55-main-league-150pct", u, dark, 1.5));
     // The README's pictures (docs/flyout.png, docs/settings.png, docs/add.png), at 2x so they stay
     // sharp. A fifth shown account brings the main panel close to the others' height; the shorter
     // panels' footers are drawn lower, so the README shows all three panels at exactly one size.
