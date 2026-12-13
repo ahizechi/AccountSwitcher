@@ -13,6 +13,8 @@
 #![windows_subsystem = "windows"]
 
 mod accessibility;
+#[cfg(debug_assertions)]
+mod film;
 mod flyout;
 mod form;
 mod gfx;
@@ -1178,6 +1180,10 @@ fn main() {
     {
         if let Some(i) = args.iter().position(|a| a == "--shots") {
             shots::run(args.get(i + 1).map(String::as_str).unwrap_or("shots"));
+            return;
+        }
+        if let Some(i) = args.iter().position(|a| a == "--film") {
+            film::run(args.get(i + 1).map(String::as_str).unwrap_or("film"));
             return;
         }
     }
