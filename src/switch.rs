@@ -169,7 +169,7 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
             if let Some(args) = launch.and_then(riot::launch_args) {
                 client.args(args);
             }
-            client.spawn().map_err(|e| format!("Couldn't start the Riot Client ({e})."))?;
+            client.spawn().map_err(client_start_error)?;
             None
         }
     };
@@ -198,4 +198,39 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
     }
     let password = store.password(nickname).ok_or_else(gone)?;
     ui.fill_and_submit(&form, &username, &password)
+}
+
+/// Shown when the Riot Client is set to run as administrator and Windows won't start it.
+pub const RUN_AS_ADMIN: &str =
+    "The Riot Client is set to run as administrator, so it couldn't start. In the Properties of \
+        RiotClientServices.exe, untick \"Run this program as an administrator\" on the Compatibility \
+        tab, then switch again.";
+
+/// Windows refuses to start a program that needs admin rights from one that has none.
+const ERROR_ELEVATION_REQUIRED: i32 = 740;
+
+/// What to tell the user when the Riot Client won't start. The client itself never asks for admin
+/// rights; Windows asks for them when "Run this program as an administrator" is ticked on it.
+fn client_start_error(e: std::io::Error) -> String {
+    if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) {
+        RUN_AS_ADMIN.into()
+    } else {
+        format!("Couldn't start the Riot Client ({e}).")
+    }
+}
+
+// unit: Windows only refuses with 740 when UAC is on and the client is set to run as administrator,
+// which a test can't set up without changing the PC's settings.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_set_to_run_as_administrator_says_how_to_fix_it() {
+        let message = client_start_error(std::io::Error::from_raw_os_error(740));
+        assert!(message.contains("Run this program as an administrator"), "{message}");
+        assert!(!message.contains("740"), "{message}");
+        let other = client_start_error(std::io::Error::from_raw_os_error(2));
+        assert!(other.starts_with("Couldn't start the Riot Client ("), "{other}");
+    }
 }

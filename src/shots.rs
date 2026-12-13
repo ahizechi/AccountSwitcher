@@ -199,6 +199,9 @@ pub fn run(dir: &str) {
     u.error = Some("The Riot Client didn't open within 2 minutes.".into());
     shots.push(("05-long-name-error", u, dark, 1.0));
     let mut u = sample();
+    u.error = Some(crate::switch::RUN_AS_ADMIN.into());
+    shots.push(("57-main-client-run-as-admin", u, light, 1.0));
+    let mut u = sample();
     u.view = View::Confirm { nickname: "Daily".into(), games: "Valorant".into(), count: 1 };
     shots.push(("06-confirm", u, dark, 1.0));
     let mut u = sample();
