@@ -75,6 +75,12 @@ impl Rgb {
         0.2126 * c((self.0 >> 16) & 0xFF) + 0.7152 * c((self.0 >> 8) & 0xFF) + 0.0722 * c(self.0 & 0xFF)
     }
 
+    /// The WCAG contrast ratio between two colours (1 to 21).
+    pub fn contrast(self, other: Rgb) -> f32 {
+        let (a, b) = (self.lum() + 0.05, other.lum() + 0.05);
+        a.max(b) / a.min(b)
+    }
+
     pub fn mix(self, other: Rgb, t: f32) -> Rgb {
         let ch =
             |s: u32| -> (f32, f32, f32) { (((s >> 16) & 0xFF) as f32, ((s >> 8) & 0xFF) as f32, (s & 0xFF) as f32) };
@@ -107,12 +113,17 @@ pub struct Theme {
     /// An empty check box's outline.
     pub box_off: Rgb,
     pub accent: Rgb,
-    /// The accent as text: moved towards white (dark) or black (light) until it reads at 4.5:1.
+    /// The accent as text, and a menu's tick: moved towards white (dark) or black (light) until it
+    /// reads at 4.5:1.
     pub accent_text: Rgb,
+    /// A ticked box's fill: the accent moved the same way until it stands out at 3:1.
+    pub accent_box: Rgb,
+    /// The tick on `accent_box`: near-black or white, whichever stands out more.
+    pub accent_tick: Rgb,
     pub bad: Rgb,
     /// An error's text, softer than `bad` on its tinted card.
     pub bad_text: Rgb,
-    /// The dot beside the account last signed in to, and a ticked box.
+    /// The dot beside the account last signed in to.
     pub live: Rgb,
 }
 
@@ -126,18 +137,25 @@ impl Theme {
         } else {
             accent
         };
-        let readable = |bg: Rgb| {
+        // The accent, moved towards white (dark) or black (light) until it stands out at `ratio`.
+        let readable = |bg: Rgb, ratio: f32| {
             let toward = if dark { Rgb(0xFFFFFF) } else { Rgb(0x000000) };
-            let contrast = |c: Rgb| {
-                let (a, b) = (c.lum() + 0.05, bg.lum() + 0.05);
-                a.max(b) / a.min(b)
-            };
-            (0..=10).map(|i| accent.mix(toward, i as f32 * 0.08)).find(|c| contrast(*c) >= 4.5).unwrap_or(toward)
+            (0..=10).map(|i| accent.mix(toward, i as f32 * 0.08)).find(|c| c.contrast(bg) >= ratio).unwrap_or(toward)
+        };
+        let tick = |fill: Rgb| {
+            let (black, white) = (Rgb(0x0B0B0B), Rgb(0xFFFFFF));
+            if fill.contrast(black) >= fill.contrast(white) {
+                black
+            } else {
+                white
+            }
         };
         if dark {
             Theme {
                 dark,
-                accent_text: readable(Rgb(0x111113)),
+                accent_text: readable(Rgb(0x111113), 4.5),
+                accent_box: readable(Rgb(0x111113), 3.0),
+                accent_tick: tick(readable(Rgb(0x111113), 3.0)),
                 bg: Rgb(0x111113),
                 edge: Rgb(0x2A2A2E),
                 line: Rgb(0x222225),
@@ -159,7 +177,9 @@ impl Theme {
         } else {
             Theme {
                 dark,
-                accent_text: readable(Rgb(0xFAFAFA)),
+                accent_text: readable(Rgb(0xFAFAFA), 4.5),
+                accent_box: readable(Rgb(0xFAFAFA), 3.0),
+                accent_tick: tick(readable(Rgb(0xFAFAFA), 3.0)),
                 bg: Rgb(0xFAFAFA),
                 edge: Rgb(0xE2E2E6),
                 line: Rgb(0xEBEBEE),

@@ -1016,7 +1016,7 @@ impl Cv<'_, '_> {
         h
     }
 
-    /// A 16 px check box centred on (cx, cy): green with a tick when on, an outline when off,
+    /// A 16 px check box centred on (cx, cy): the accent with a tick when on, an outline when off,
     /// fading between the two. `k` is how far its row is hovered.
     fn check_box(&mut self, cx: f32, cy: f32, key: u32, on: bool, k: f32) {
         let t = *self.t;
@@ -1026,12 +1026,10 @@ impl Cv<'_, '_> {
             self.stroke(inset(b, 0.75), 4.25, t.box_off.mix(t.muted, k), 1.0 - filled, 1.5);
         }
         if filled > 0.0 {
-            self.fill(b, 5.0, t.live, filled);
+            self.fill(b, 5.0, t.accent_box, filled);
             if filled > 0.5 {
-                // Near-black on the bright green of the dark theme, white on the deeper green of
-                // the light one.
-                let tick = if t.dark { Rgb(0x0B0B0B) } else { Rgb(0xFFFFFF) };
-                self.lines(&[(cx - 3.0, cy + 0.2), (cx - 1.0, cy + 2.2), (cx + 3.0, cy - 2.2)], tick, 1.8);
+                let tick = [(cx - 3.0, cy + 0.2), (cx - 1.0, cy + 2.2), (cx + 3.0, cy - 2.2)];
+                self.lines(&tick, t.accent_tick, 1.8);
             }
         }
     }
@@ -1266,7 +1264,7 @@ impl Cv<'_, '_> {
             self.line(label, Font::Small, rect(item.left + 10.0, iy, w - 50.0, MENU_ITEM_H), t.text, Align::Left);
             if *on {
                 let tick = [(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)];
-                self.icon(item.right - 8.0 - 7.0, iy + MENU_ITEM_H / 2.0, 14.0, &tick, t.text, 1.6);
+                self.icon(item.right - 8.0 - 7.0, iy + MENU_ITEM_H / 2.0, 14.0, &tick, t.accent_text, 1.6);
             }
             self.control(item, 6.0, *act, || name.clone(), ControlKind::Choice(*on), true, None);
             iy += MENU_ITEM_H;

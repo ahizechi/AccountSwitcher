@@ -419,6 +419,33 @@ pub fn run(dir: &str) {
             Err(e) => log.push_str(&format!("{name}: {e}\n")),
         }
     }
+    // Every accent in both themes: ticked boxes and a menu's tick. Settings with the theme menu open
+    // (Usernames, Ask to close games and Startup ticked), and the main panel with Deceive ticked and
+    // the game menu open.
+    for (i, (accent, rgb)) in crate::panel::ACCENTS.iter().enumerate() {
+        for dark_theme in [true, false] {
+            let t = Theme::new(dark_theme, Rgb(rgb.unwrap_or(0x0078D4)));
+            let look = if dark_theme { "dark" } else { "light" };
+            let mut set = sample();
+            set.view = View::Settings;
+            set.appearance = if dark_theme { 2 } else { 1 };
+            set.accent = i;
+            set.ask = true;
+            set.menu = Some(Menu::Theme);
+            let mut main = chosen(sample());
+            main.appearance = set.appearance;
+            main.accent = i;
+            main.deceive = true;
+            main.menu = Some(Menu::Launch);
+            for (view, mut ui) in [("settings", set), ("main", main)] {
+                let name = format!("56-accent-{}-{look}-{view}", accent.to_lowercase());
+                match render(&g, &mut ui, &t, 1.5, 0.0, &dir.join(format!("{name}.png"))) {
+                    Ok(()) => log.push_str(&format!("{name}: ok\n")),
+                    Err(e) => log.push_str(&format!("{name}: {e}\n")),
+                }
+            }
+        }
+    }
     let readme = [("32-readme-main-200pct", u), ("33-readme-settings-200pct", settings), ("42-readme-add-200pct", add)];
     for (name, mut ui) in readme {
         let path = dir.join(format!("{name}.png"));
