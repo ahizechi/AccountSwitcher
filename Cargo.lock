@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "accountswitcher"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "windows",
  "windows-core",

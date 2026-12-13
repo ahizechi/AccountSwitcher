@@ -4,6 +4,16 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-13
+
+An important update, so it installs by itself in the background.
+
+### Fixed
+
+- When the Riot Client is set to run as administrator, Windows won't let AccountSwitcher start it. Switching
+  now says so and how to fix it (untick "Run this program as an administrator" in the client's Properties)
+  instead of showing Windows' error code.
+
 ## [0.2.11] - 2026-12-13
 
 An important update, so it installs by itself in the background.
@@ -204,7 +214,9 @@ An important update, so it installs by itself in the background.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.10...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.12...HEAD
+[0.2.12]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.11...v0.2.12
+[0.2.11]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.7...v0.2.8
