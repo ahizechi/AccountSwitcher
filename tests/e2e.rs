@@ -8,6 +8,10 @@
 //! taskbar on that desktop receives the tray icon. The panel is read and pressed through the
 //! accessibility interface (MSAA) it gives screen readers; mouse and keys are posted to it.
 
+// A release build ignores the test profile, so its launches would install over the user's copy.
+#[cfg(not(debug_assertions))]
+compile_error!("The end-to-end tests run only on a debug build: use `cargo test`, not `cargo test --release`.");
+
 #[path = "support/desktop.rs"]
 mod desktop;
 
