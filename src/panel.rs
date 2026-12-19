@@ -90,6 +90,8 @@ pub enum Act {
     LaunchMenu,
     /// Opens or closes the theme menu (Settings).
     ThemeMenu,
+    /// Stops the switch that is running (on the row signing in).
+    Stop,
 }
 
 impl Act {
@@ -120,6 +122,7 @@ impl Act {
             Act::ChooseDeceive => 14,
             Act::LaunchMenu => 15,
             Act::ThemeMenu => 16,
+            Act::Stop => 17,
         }
     }
 }
@@ -236,6 +239,9 @@ pub enum Updates {
     Idle,
     Checking,
     UpToDate,
+    /// An update is in place; the app restarts into it once no switch, rank read or Deceive
+    /// choice is running.
+    Ready,
 }
 
 /// The panel's colour scheme: follow Windows, or always light or dark.
@@ -426,6 +432,8 @@ pub struct Ui {
     pub deceive_version: Option<String>,
     /// A chosen Deceive is being checked with GitHub.
     pub deceive_checking: bool,
+    /// Windows' Open dialog for choosing Deceive is up (the panel can be opened meanwhile).
+    pub deceive_choosing: bool,
     /// An account row being dragged, once the pointer has moved far enough with the button down.
     pub drag: Option<Drag>,
     /// Where the mouse button went down, in panel coordinates before scrolling.
@@ -476,10 +484,13 @@ impl Ui {
     }
 
     /// The indexes of `accounts` the list shows, in order: those tagged for the chosen game and
-    /// those with no tags.
+    /// those with no tags, and always the account being signed in (its row holds Stop).
     pub fn shown(&self) -> Vec<usize> {
         let tag = self.filter_tag();
-        let fits = |a: &Account| tag.is_none_or(|t| a.tags.is_empty() || a.tags.iter().any(|x| x == t));
+        let fits = |a: &Account| {
+            tag.is_none_or(|t| a.tags.is_empty() || a.tags.iter().any(|x| x == t))
+                || self.busy.as_deref() == Some(a.nickname.as_str())
+        };
         self.accounts.iter().enumerate().filter(|(_, a)| fits(a)).map(|(i, _)| i).collect()
     }
 
@@ -534,6 +545,7 @@ impl Ui {
             deceive_sha256: None,
             deceive_version: None,
             deceive_checking: false,
+            deceive_choosing: false,
             drag: None,
             press_y: 0.0,
             show_usernames: true,
@@ -685,6 +697,7 @@ impl Ui {
             View::Form(f) => f.error.clone(),
             View::Confirm { games, .. } => Some(confirm_text(games)),
             View::Main | View::Settings if self.deceive_checking => Some(DECEIVE_CHECKING.into()),
+            View::Main | View::Settings if self.deceive_choosing => Some(DECEIVE_CHOOSING.into()),
             View::Main | View::Settings => self.busy.as_ref().map(|n| format!("Signing in to {n}")),
         }
     }
@@ -842,6 +855,9 @@ const K_DECEIVE: u32 = Anim::Deceive as u32;
 
 /// Shown while a chosen Deceive is checked with GitHub.
 const DECEIVE_CHECKING: &str = "Checking Deceive\u{2026}";
+/// Shown while the Open dialog for choosing Deceive is up, so the Deceive controls (which wait for
+/// it) don't seem dead.
+const DECEIVE_CHOOSING: &str = "Choose Deceive in the open window.";
 
 /// Where the main view's first account row starts (level with the other views' first row).
 pub const ROWS_TOP: f32 = 6.0;
@@ -1093,8 +1109,8 @@ impl Cv<'_, '_> {
         // (and of the footer's Settings button). Unranked shows nothing, like a rank not read yet;
         // a screen reader still hears "Unranked".
         let badge = ui.badge(a);
-        if let (Some(icon), Some(p)) = (badge.as_ref().and_then(|b| b.icon).filter(|i| Gfx::has_rank_icon(*i)), self.p)
-        {
+        let icon = badge.as_ref().and_then(|b| b.icon).filter(|i| Gfx::has_rank_icon(*i) && !signing_in);
+        if let (Some(icon), Some(p)) = (icon, self.p) {
             let ink = if busy && !signing_in { 0.35 } else { 1.0 };
             let x = center(grip).0 - RANK_ICON / 2.0;
             if tools < 1.0 {
@@ -1144,6 +1160,24 @@ impl Cv<'_, '_> {
             }
         }
         self.control(grip, 6.0, grip_act, || format!("Move {name}"), ControlKind::Button, !busy, None);
+        // While it signs in, the row's end offers a way out: plain text, red under the pointer.
+        if signing_in {
+            let tw = self.measure("Stop", Font::Label, 100.0).0.ceil();
+            let w = tw + 16.0;
+            let stop = rect(grip.right - w, mid - 14.0, w, 28.0);
+            let k = self.hover_t(Act::Stop);
+            self.fill(stop, 6.0, t.bad, (if t.dark { 0.12 } else { 0.08 }) * k);
+            self.line("Stop", Font::Label, stop, t.muted.mix(t.bad, k), Align::Center);
+            self.control(
+                stop,
+                6.0,
+                Act::Stop,
+                || format!("Stop signing in to {name}"),
+                ControlKind::Button,
+                true,
+                None,
+            );
+        }
         h
     }
 
@@ -1400,14 +1434,15 @@ impl Cv<'_, '_> {
     }
 
     /// The Settings foot: the version (which checks for an update when clicked, in the installed
-    /// copy) and Quit, which waits while a switch runs. Returns its height.
-    fn settings_footer(&mut self, y: f32, updates: &Updates, busy: bool) -> f32 {
+    /// copy) and Quit, which also stops a running switch. Returns its height.
+    fn settings_footer(&mut self, y: f32, updates: &Updates) -> f32 {
         let t = *self.t;
         let h = self.footer_band(y);
         let version = env!("CARGO_PKG_VERSION");
         let label = match updates {
             Updates::Checking => "Checking\u{2026}".to_string(),
             Updates::UpToDate => "Up to date".to_string(),
+            Updates::Ready => "Update ready".to_string(),
             _ => format!("Version {version}"),
         };
         let top = y + FOOT_BTN_Y;
@@ -1423,11 +1458,25 @@ impl Cv<'_, '_> {
                 format!("Version {version}. Check for updates")
             };
             self.control(area, 8.0, Act::CheckUpdates, || spoken, ControlKind::Button, true, None);
+        } else if matches!(updates, Updates::Checking | Updates::Ready) {
+            // Not clickable, but a screen reader still hears where the update is.
+            let spoken = if matches!(updates, Updates::Ready) {
+                "Update ready. AccountSwitcher restarts soon"
+            } else {
+                "Checking for updates"
+            };
+            self.control(area, 8.0, Act::CheckUpdates, || spoken.into(), ControlKind::Button, false, None);
         }
-        // Quit waits for the switch, faint.
         let w = self.button_width("Quit", true);
-        let kind = if busy { Btn::Off } else { Btn::Quiet };
-        self.button(WIDTH - LIST_X - w, y, "Quit", "Quit AccountSwitcher".into(), Act::Quit, kind, Some(Self::power));
+        self.button(
+            WIDTH - LIST_X - w,
+            y,
+            "Quit",
+            "Quit AccountSwitcher".into(),
+            Act::Quit,
+            Btn::Quiet,
+            Some(Self::power),
+        );
         h
     }
 
@@ -1623,6 +1672,8 @@ fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
     }
     if ui.deceive_checking {
         y += c.card(LIST_X, y, DECEIVE_CHECKING, false);
+    } else if ui.deceive_choosing {
+        y += c.card(LIST_X, y, DECEIVE_CHOOSING, false);
     }
     if let Some(e) = &ui.error {
         y += c.card(LIST_X, y, e, true);
@@ -1676,11 +1727,13 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
     y += SET_ROW_H + 6.0;
     if ui.deceive_checking {
         y += c.card(LIST_X, y, DECEIVE_CHECKING, false);
+    } else if ui.deceive_choosing {
+        y += c.card(LIST_X, y, DECEIVE_CHOOSING, false);
     }
     if let Some(e) = &ui.error {
         y += c.card(LIST_X, y, e, true);
     }
-    let h = c.settings_footer(y, &ui.updates, ui.busy.is_some());
+    let h = c.settings_footer(y, &ui.updates);
     if open {
         let items: Vec<(&str, String, Act, bool)> = APPEARANCES
             .iter()

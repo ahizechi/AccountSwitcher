@@ -97,6 +97,8 @@ pub fn on_done(app: &mut App, result: Result<Found, String>) {
             }
             if app.updated_to.is_some() {
                 app.restart_asked |= asked;
+                // Settings says so while the restart waits for work to end, not "Checking…".
+                app.ui.updates = Updates::Ready;
                 return restart_when_free(app);
             }
             if asked {
@@ -133,6 +135,7 @@ fn restart_when_free(app: &mut App) {
         restart(app, app.restart_asked);
     } else {
         unsafe { SetTimer(Some(app.main), T_RESTART, RESTART_POLL, None) };
+        flyout::refresh(app);
     }
 }
 

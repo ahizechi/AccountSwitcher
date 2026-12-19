@@ -186,14 +186,14 @@ fn standin(desktop: &Desktop) -> i32 {
         }
         Ok(browser) => {
             let windows = || desktop.windows_of(browser.child.pid);
-            match ui.wait_for_form(windows, || false, Duration::from_secs(30)) {
+            match ui.wait_for_form(windows, || false, || false, Duration::from_secs(30)) {
                 Err(_) => {
                     println!("FAIL masked: the stand-in form was not found");
                     failures += 1;
                 }
                 Ok(form) => {
                     let secret = Secret::new(pass.encode_utf16().collect());
-                    let filled = ui.fill_and_submit(&form, user, &secret);
+                    let filled = ui.fill_and_submit(&form, user, &secret, || false);
                     std::thread::sleep(Duration::from_millis(500));
                     let got = ui.value_of(form.window, "result").unwrap_or_default();
                     let want = format!("submitted|{user}|{pass}|remember=false");
@@ -227,7 +227,7 @@ fn standin(desktop: &Desktop) -> i32 {
                 }
                 std::thread::sleep(Duration::from_millis(300));
             }
-            let refused = ui.wait_for_form(windows, || false, Duration::from_secs(3)).is_err();
+            let refused = ui.wait_for_form(windows, || false, || false, Duration::from_secs(3)).is_err();
             if loaded && refused {
                 println!("PASS plain: a visible password box was refused");
             } else {

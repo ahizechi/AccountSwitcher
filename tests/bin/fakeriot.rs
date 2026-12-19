@@ -26,9 +26,9 @@
 //!
 //! It writes to the folder in FAKERIOT_RECORD. Its mode is the words in FAKERIOT_MODE, or else in
 //! `mode.txt` in that folder (which a test can change between switches): `plain` shows an
-//! unmasked password box; `slow` waits five seconds before showing the form; `deceive-fails`
-//! makes Deceive end without starting the client, as the real one does when it can't get its
-//! certificate.
+//! unmasked password box; `slow` waits five seconds before showing the form; `hang` shows the
+//! window and then stops answering it; `deceive-fails` makes Deceive end without starting the
+//! client, as the real one does when it can't get its certificate.
 
 #![windows_subsystem = "windows"]
 
@@ -260,6 +260,13 @@ fn window(client: bool) {
             let root: IRawElementProviderSimple = Element { id: ROOT, hwnd, form }.into();
             PROVIDER.with(|p| *p.borrow_mut() = Some(root));
             record("client.txt", "shown");
+        }
+        // A client that has stopped answering: its window stays up, but nothing reads its messages.
+        if client && mode("hang") {
+            record("client.txt", "hung");
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

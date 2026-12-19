@@ -326,6 +326,19 @@ impl Harness {
         self.app.as_ref().expect("app running").pid
     }
 
+    /// Opens the panel by clicking the tray icon, as the shell reports it (NIN_SELECT). A click
+    /// just after the panel closed is ignored, so it clicks until the panel is open.
+    fn open_by_tray(&self) -> bool {
+        let main = self.window(self.pid(), "AccountSwitcherTray").expect("main window");
+        wait(10, || {
+            self.panel_open() || {
+                unsafe { PostMessageW(Some(main), WM_APP + 1, WPARAM(0), LPARAM(0x400)).unwrap() };
+                std::thread::sleep(Duration::from_millis(400));
+                self.panel_open()
+            }
+        })
+    }
+
     /// One of the app's windows, by class, shown or not.
     fn window(&self, pid: u32, class: &str) -> Option<HWND> {
         let class = HSTRING::from(class);
@@ -818,15 +831,77 @@ fn accounts_cannot_be_switched_to_while_signing_in() {
         "the account signing in was editable"
     );
     assert!(h.status().contains("Signing in to Daily"));
-    // Nor can it be moved by keys, or the app quit under it.
+    // Nor can it be moved by keys. The switch can be stopped, and Quit stays on (it stops it too).
+    assert!(h.has("Stop signing in to Daily"));
     h.focus("Edit Smurf");
     h.alt_key(0x26); // Up
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(h.account_order(), ["Daily", "Smurf"], "an account moved during a switch");
     h.press("Settings");
     assert!(wait(5, || h.view().as_deref() == Some("Settings")));
-    assert_ne!(h.control("Quit AccountSwitcher").unwrap().3 & STATE_SYSTEM_UNAVAILABLE.0 as i32, 0, "Quit stayed on");
+    assert_eq!(h.control("Quit AccountSwitcher").unwrap().3 & STATE_SYSTEM_UNAVAILABLE.0 as i32, 0, "Quit was off");
     assert!(wait(60, || !h.record("signin.txt").is_empty()));
+}
+
+/// Starts a switch to Daily against a stand-in client that shows its window and then stops
+/// answering, and opens the panel again while the switch waits on it.
+fn switch_into_a_hung_client(h: &mut Harness) {
+    std::fs::write(h.root.join(r"record\mode.txt"), "hang").unwrap();
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(5, || !h.panel_open()));
+    assert!(wait(30, || h.record("client.txt").contains("hung")), "the stand-in client didn't start");
+    std::thread::sleep(Duration::from_secs(1));
+    // Starting the app again opens the running copy's panel.
+    assert!(h.spawn(Path::new(APP), &[]).wait(Duration::from_secs(10)));
+    assert!(wait(10, || h.panel_open()));
+    assert!(h.status().contains("Signing in to Daily"), "{}", h.status());
+}
+
+#[test]
+fn a_sign_in_stuck_on_a_client_that_stopped_answering_can_be_stopped() {
+    let mut h = Harness::new("stop");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.add_account("Smurf", "sample-alt", "made-up-2");
+    h.set_string("AccountTags", "Daily\tVAL");
+    h.set_string("LaunchAfterSignIn", "valorant.live");
+    switch_into_a_hung_client(&mut h);
+    // Choosing a game the account isn't tagged for keeps it listed while it signs in, Stop and all.
+    h.choose_launch("League of Legends");
+    assert_eq!(h.account_order(), ["Daily", "Smurf"]);
+    h.press("Stop signing in to Daily");
+    assert!(wait(2, || !h.status().contains("Signing in")), "still signing in: {}", h.status());
+    // Stopped, it is filtered out again like any account not tagged for the game.
+    assert!(wait(5, || h.account_order() == ["Smurf"]), "{:?}", h.account_order());
+    assert!(!h.has("Stop signing in to Daily"));
+    h.choose_launch("Riot Client");
+    let off = |name: &str| h.control(name).unwrap().3 & STATE_SYSTEM_UNAVAILABLE.0 as i32 != 0;
+    assert!(!off("Sign in to Daily") && !off("Sign in to Smurf") && !off("Edit Daily"));
+    // Another switch works, and the stopped one neither fills anything in nor reports back.
+    std::fs::write(h.root.join(r"record\mode.txt"), "").unwrap();
+    h.press("Sign in to Smurf");
+    assert!(wait(60, || !h.record("signin.txt").is_empty()), "nothing was submitted");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(h.record("signin.txt").trim(), "submitted|sample-alt|made-up-2|remember=false");
+    assert!(wait(10, || h.setting("LastAccount").as_deref() == Some("Smurf")));
+    assert!(h.spawn(Path::new(APP), &[]).wait(Duration::from_secs(10)));
+    assert!(wait(10, || h.panel_open()));
+    assert_eq!(h.status(), "", "the stopped switch reported back");
+}
+
+#[test]
+fn quit_ends_the_app_while_a_sign_in_is_stuck() {
+    let mut h = Harness::new("quitstuck");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    switch_into_a_hung_client(&mut h);
+    h.press("Settings");
+    assert!(wait(5, || h.has("Quit AccountSwitcher")));
+    h.press("Quit AccountSwitcher");
+    let app = h.app.as_ref().unwrap();
+    assert!(app.wait(Duration::from_secs(10)), "the app didn't end");
+    assert_eq!(app.exit_code(), Some(0));
+    assert_eq!(h.tray.messages().last(), Some(&2), "the tray icon was left behind: {:?}", h.tray.messages());
+    assert_eq!(h.record("signin.txt"), "", "something was filled in");
 }
 
 #[test]
@@ -1163,9 +1238,11 @@ fn turning_deceive_on_accepts_only_an_official_deceive() {
     h.launch(&["--open"]);
     assert!(!h.deceive_on());
 
-    // Cancelling changes nothing.
+    // Cancelling changes nothing. While the dialog is up, the panel says where the choice is made.
     h.press("Deceive");
     let dialog = h.open_dialog();
+    assert!(h.open_by_tray(), "the panel didn't open");
+    assert!(wait(5, || h.status() == "Choose Deceive in the open window."), "{:?}", h.status());
     unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0)).unwrap() }; // IDCANCEL
     assert!(wait(10, || h.panel_open() && h.view().as_deref() == Some("AccountSwitcher")), "the list didn't come back");
     assert!(!h.deceive_on());
@@ -2429,6 +2506,13 @@ fn an_update_asked_for_during_a_switch_waits_for_it_to_finish() {
     let app = h.app.as_ref().unwrap();
     assert!(wait(60, || app.wait(Duration::ZERO) || h.record("signin.txt").lines().count() == 1));
     assert_eq!(h.record("signin.txt").lines().count(), 1, "it restarted in the middle of the switch");
+    // While it waits, Settings says the update is ready, not that it is still checking.
+    if !h.panel_open() {
+        assert!(h.open_by_tray(), "the panel didn't open");
+        h.press("Settings");
+    }
+    let ready = "Update ready. AccountSwitcher restarts soon";
+    assert!(wait(5, || h.has(ready)), "{:?}", h.names());
     std::thread::sleep(Duration::from_secs(4));
     assert!(!app.wait(Duration::ZERO), "it restarted while a rank was being read");
     riot.state.lock().unwrap().hold_sign_in = false;

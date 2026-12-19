@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::creds::Store;
@@ -102,9 +103,21 @@ fn other_deceive_running(chosen: Option<&Path>) -> bool {
         .any(|p| p.in_this_session() && own.as_deref().is_none_or(|dir| p.inside(dir)) && !closed.contains(&p.pid))
 }
 
+/// What a stopped switch returns. The app has already put the panel back, so nothing shows it.
+pub const STOPPED: &str = "Stopped.";
+
 /// Switches to `nickname`. `launch` is a game's id (`valorant.live`) for the client to open once
-/// the account is signed in, or None for the client alone.
-pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<&Deceive>) -> Result<(), String> {
+/// the account is signed in, or None for the client alone. Once `stop` is set the switch ends at
+/// its next step, and nothing is filled in after that.
+pub fn run(
+    store: &Store,
+    nickname: &str,
+    launch: Option<&str>,
+    deceive: Option<&Deceive>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let stopped = || stop.load(Ordering::SeqCst);
+    let go_on = || if stopped() { Err(STOPPED.to_string()) } else { Ok(()) };
     let gone = || "This account is no longer saved.".to_string();
     let username = store.username(nickname).ok_or_else(gone)?;
     let exe = riot::client_path().ok_or("Couldn't find the Riot Client. Is it installed?")?;
@@ -131,6 +144,7 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
         }
     };
 
+    go_on()?;
     let games = running_games();
     let names_of_games = names(&games);
     let game_procs: Vec<Process> = games.into_iter().flat_map(|g| g.procs).collect();
@@ -140,6 +154,7 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
     // The client keeps no unsaved work, and closing its window only hides it in the tray. A Deceive
     // left from an earlier switch would stop a new one at its "close the Riot Client?" question, or
     // attach itself to the new client; it keeps nothing worth saving either. Both end together.
+    go_on()?;
     let mut stale = procs::find(riot::CLIENT_EXES, &dir);
     stale.extend(deceive.map(|d| deceive_procs(&d.exe)).unwrap_or_default());
     if !procs::close(&stale, Duration::ZERO) {
@@ -152,6 +167,7 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
             then switch again."
             .into());
     }
+    go_on()?;
     let starter = match &through {
         Some((deceive, args)) => {
             let mut cmd = Command::new(deceive);
@@ -180,16 +196,18 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
     // minutes after that would only blame the client.
     let starter = RefCell::new(starter);
     let ended = || starter.borrow_mut().as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None)));
-    let form = ui.wait_for_form(windows, ended, SIGNIN_TIMEOUT).map_err(|e| match e {
+    let form = ui.wait_for_form(windows, ended, stopped, SIGNIN_TIMEOUT).map_err(|e| match e {
         WaitError::Timeout { window: true } => {
-            "The Riot Client didn't show its sign-in screen. If it signed straight in, \
-            sign out in the client and untick \"Stay signed in\", then switch again."
+            "The Riot Client didn't show its sign-in screen. If it's updating, switch again once it's \
+            done. If it signed straight in, sign out, untick \"Stay signed in\" and switch again."
                 .to_string()
         }
         WaitError::Timeout { window: false } => "The Riot Client didn't open within 2 minutes.".to_string(),
         WaitError::Gone => "Deceive closed before the Riot Client opened, so the account wasn't switched.".to_string(),
+        WaitError::Stopped => STOPPED.to_string(),
     })?;
     let form = ui.settled(form).ok_or("The Riot sign-in screen closed before it could be filled in.")?;
+    go_on()?;
 
     // Never act while a game runs, even if something started one in the meantime.
     let started = running_games();
@@ -197,7 +215,8 @@ pub fn run(store: &Store, nickname: &str, launch: Option<&str>, deceive: Option<
         return Err(format!("{} is running, so nothing was filled in.", names(&started)));
     }
     let password = store.password(nickname).ok_or_else(gone)?;
-    ui.fill_and_submit(&form, &username, &password)
+    go_on()?;
+    ui.fill_and_submit(&form, &username, &password, stopped)
 }
 
 /// Shown when the Riot Client is set to run as administrator and Windows won't start it.

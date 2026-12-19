@@ -7,16 +7,17 @@
 
 use std::time::{Duration, Instant};
 
-use windows::core::BSTR;
+use windows::core::{Interface, BSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
-    IUIAutomationValuePattern, ToggleState_On, TreeScope_Descendants, UIA_AutomationIdPropertyId,
-    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_InvokePatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, ToggleState_On, TreeScope_Descendants,
+    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_InvokePatternId,
+    UIA_TogglePatternId, UIA_ValuePatternId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindowAsync, SW_RESTORE};
 
 use crate::creds::{wipe, Secret};
 
@@ -47,7 +48,14 @@ pub enum WaitError {
     Timeout { window: bool },
     /// The program starting the client ended first, so no form is coming.
     Gone,
+    /// The user stopped the switch.
+    Stopped,
 }
+
+/// How long one call into the client may take before it counts as failed. A client that hangs
+/// (busy updating, or stuck) would otherwise hold the switch for as long as it hangs.
+const CONNECT_MS: u32 = 2_000;
+const CALL_MS: u32 = 5_000;
 
 pub struct Automation(IUIAutomation);
 
@@ -63,9 +71,15 @@ fn wipe_bstr(b: &BSTR) {
 impl Automation {
     /// Needs COM initialized on the calling thread.
     pub fn new() -> Result<Self, String> {
-        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-            .map(Automation)
-            .map_err(|e| format!("Windows UI Automation isn't available ({}).", e.code()))
+        let ui: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("Windows UI Automation isn't available ({}).", e.code()))?;
+        if let Ok(limits) = ui.cast::<IUIAutomation2>() {
+            unsafe {
+                let _ = limits.SetConnectionTimeout(CONNECT_MS);
+                let _ = limits.SetTransactionTimeout(CALL_MS);
+            }
+        }
+        Ok(Automation(ui))
     }
 
     fn by_id(&self, root: &IUIAutomationElement, id: &str) -> Option<IUIAutomationElement> {
@@ -96,9 +110,10 @@ impl Automation {
     /// The sign-in form in `window`, if that window is showing it.
     pub fn form(&self, window: HWND) -> Option<Form> {
         unsafe {
-            // A minimized Chromium window exposes no page content.
+            // A minimized Chromium window exposes no page content. Asked without waiting: a client
+            // that has stopped answering would otherwise hold this thread for good.
             if IsIconic(window).as_bool() {
-                let _ = ShowWindow(window, SW_RESTORE);
+                let _ = ShowWindowAsync(window, SW_RESTORE);
             }
             let root = self.0.ElementFromHandle(window).ok()?;
             let username = self.by_id(&root, USERNAME_ID)?;
@@ -112,20 +127,28 @@ impl Automation {
     }
 
     /// Polls `windows()` until one shows the sign-in form or `timeout` passes. Stops early once
-    /// `gone()` says the program starting the client has ended.
+    /// `gone()` says the program starting the client has ended, or `stopped()` says the user
+    /// stopped the switch.
     pub fn wait_for_form(
         &self,
         windows: impl Fn() -> Vec<HWND>,
         gone: impl Fn() -> bool,
+        stopped: impl Fn() -> bool,
         timeout: Duration,
     ) -> Result<Form, WaitError> {
         let deadline = Instant::now() + timeout;
         let mut seen = false;
         loop {
+            if stopped() {
+                return Err(WaitError::Stopped);
+            }
             // Read before looking, so a form shown just before it ended is still found.
             let ended = gone();
             for w in windows() {
                 seen = true;
+                if stopped() {
+                    return Err(WaitError::Stopped);
+                }
                 if let Some(f) = self.form(w) {
                     return Ok(f);
                 }
@@ -162,9 +185,16 @@ impl Automation {
 
     /// Puts the username and password in the form, unticks "Stay signed in" and presses the
     /// sign-in button. Returns once the button is pressed; what follows (CAPTCHA, 2FA) is the
-    /// user's.
-    pub fn fill_and_submit(&self, form: &Form, username: &str, password: &Secret) -> Result<(), String> {
+    /// user's. Once `stopped()` says so, it ends without pressing anything more.
+    pub fn fill_and_submit(
+        &self,
+        form: &Form,
+        username: &str,
+        password: &Secret,
+        stopped: impl Fn() -> bool,
+    ) -> Result<(), String> {
         let lost = || "The Riot sign-in screen changed while filling it in. Try again.".to_string();
+        let halt = || crate::switch::STOPPED.to_string();
         unsafe {
             let user_box: IUIAutomationValuePattern =
                 form.username.GetCurrentPatternAs(UIA_ValuePatternId).map_err(|_| lost())?;
@@ -172,6 +202,9 @@ impl Automation {
                 form.password.GetCurrentPatternAs(UIA_ValuePatternId).map_err(|_| lost())?;
 
             user_box.SetValue(&BSTR::from(username)).map_err(|_| lost())?;
+            if stopped() {
+                return Err(halt());
+            }
             let secret = BSTR::from_wide(password.as_wide());
             let set = pass_box.SetValue(&secret);
             wipe_bstr(&secret);
@@ -188,6 +221,9 @@ impl Automation {
                 wipe_bstr(&typed_pass);
                 if typed_user.iter().copied().eq(username.encode_utf16()) && pass_len == password.len() {
                     break;
+                }
+                if stopped() {
+                    return Err(halt());
                 }
                 if Instant::now() >= deadline {
                     return Err("The Riot Client didn't accept the sign-in details. Try again.".into());
@@ -208,6 +244,9 @@ impl Automation {
             // The button enables once the client has taken the input.
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
+                if stopped() {
+                    return Err(halt());
+                }
                 if let Some(b) = self.submit_button(&form.root) {
                     if b.CurrentIsEnabled().is_ok_and(|e| e.as_bool()) {
                         let invoke: IUIAutomationInvokePattern =

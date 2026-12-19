@@ -29,8 +29,8 @@ mod updating;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use accountswitcher::creds::Store;
@@ -77,6 +77,8 @@ const DRAG_START: f32 = 3.0;
 /// Result of a switch, sent from the worker thread to the window.
 struct Switched {
     nickname: String,
+    /// `SWITCHES` when it began.
+    switch: u64,
     result: Result<(), String>,
 }
 
@@ -234,6 +236,9 @@ pub struct App {
     updated_to: Option<update::Version>,
     /// The user asked for that update: restart as soon as no work is running, back into the panel.
     restart_asked: bool,
+    /// The running switch: its number in `SWITCHES` and the flag that stops it. A stopped switch's
+    /// worker may still be finishing a step; its result is then ignored.
+    switch: Option<(u64, Arc<AtomicBool>)>,
     /// Looks for ranks running on worker threads.
     reading_ranks: u32,
     /// When the last look for ranks began.
@@ -304,7 +309,9 @@ fn start_switch(app: &mut App, nickname: String) {
         return;
     }
     app.ui.busy = Some(nickname.clone());
-    SWITCHES.fetch_add(1, Ordering::SeqCst);
+    let switch = SWITCHES.fetch_add(1, Ordering::SeqCst) + 1;
+    let stop = Arc::new(AtomicBool::new(false));
+    app.switch = Some((switch, stop.clone()));
     flyout::hide(app);
     tray::set_tip(app);
     let main = app.main.0 as usize;
@@ -317,17 +324,33 @@ fn start_switch(app: &mut App, nickname: String) {
     std::thread::spawn(move || {
         let result = unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let r = switch::run(&Store::default(), &nickname, launch.as_deref(), deceive.as_ref());
+            let r = switch::run(&Store::default(), &nickname, launch.as_deref(), deceive.as_ref(), &stop);
             CoUninitialize();
             r
         };
-        deliver(main, Done::Switched(Switched { nickname, result }));
+        deliver(main, Done::Switched(Switched { nickname, switch, result }));
     });
+}
+
+/// Stops the running switch: the panel is usable again at once, and the worker ends at its next
+/// step without filling anything in. A step stuck on an unanswering client can't be cut short,
+/// but nothing waits for it.
+fn stop_switch(app: &mut App) {
+    let Some((_, stop)) = app.switch.take() else { return };
+    stop.store(true, Ordering::SeqCst);
+    let name = app.ui.busy.take();
+    // From the keyboard, focus goes back to the account it was signing in to.
+    if app.ui.focus == Some(Act::Stop) {
+        app.ui.focus = name.and_then(|n| app.ui.accounts.iter().position(|a| a.nickname == n)).map(Act::Switch);
+    }
+    tray::set_tip(app);
+    flyout::refresh(app);
 }
 
 /// The Open dialog closed. A program chosen is checked with GitHub and copied on a worker thread
 /// while the panel says so; the view it was asked from opens again either way.
 fn chose_deceive(app: &mut App, chosen: Option<PathBuf>) {
+    app.ui.deceive_choosing = false;
     // Quit while the dialog was up: nothing is left to show it in.
     if !unsafe { IsWindow(Some(app.panel)) }.as_bool() {
         app.picking = false;
@@ -413,6 +436,10 @@ fn on_deceive_checked(app: &mut App, result: Result<deceive::Chosen, String>) {
 }
 
 fn on_switched(app: &mut App, done: Switched) {
+    // A stopped switch: the panel moved on when it was stopped.
+    if app.switch.take_if(|(n, _)| *n == done.switch).is_none() {
+        return;
+    }
     app.ui.busy = None;
     match done.result {
         Ok(()) => {
@@ -514,8 +541,12 @@ fn back_to_main(app: &mut App) {
     flyout::refresh(app);
 }
 
-/// Quit: clears the password box, removes the tray icon and ends the app.
+/// Quit: clears the password box, removes the tray icon and ends the app. A running switch is
+/// stopped and ends with the app.
 fn quit(app: &mut App) {
+    if let Some((_, stop)) = app.switch.take() {
+        stop.store(true, Ordering::SeqCst);
+    }
     form::clear_fields(app);
     tray::remove(app);
     app.fx(Fx::Destroy(app.main));
@@ -656,7 +687,8 @@ fn act(app: &mut App, a: Act) {
             }
             flyout::refresh(app);
         }
-        Act::Quit if app.ui.busy.is_none() => quit(app),
+        Act::Quit => quit(app),
+        Act::Stop => stop_switch(app),
         Act::Save => form::save(app),
         Act::Remove => form::remove(app),
         Act::Field(_) => {
@@ -664,8 +696,6 @@ fn act(app: &mut App, a: Act) {
             form::sync_focus(app);
         }
         Act::CheckUpdates => updating::start(app, true),
-        // Quit waits for a running switch.
-        Act::Quit => {}
     }
 }
 
@@ -726,6 +756,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         return None;
                     }
                     a.picking = true;
+                    a.ui.deceive_choosing = true;
                     flyout::hide(a);
                     Some(a.ui.deceive_path.clone())
                 });
@@ -1326,6 +1357,7 @@ fn main() {
             update_asked: false,
             updated_to: None,
             restart_asked: false,
+            switch: None,
             reading_ranks: 0,
             ranks_read_at: None,
             picking: false,

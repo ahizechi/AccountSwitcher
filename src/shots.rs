@@ -192,6 +192,10 @@ pub fn run(dir: &str) {
     u.hover = Some(Act::Switch(0));
     u.busy = Some("Ranked grind".into());
     shots.push(("03-signing-in-hover", u, dark, 1.0));
+    let mut u = sample();
+    u.hover = Some(Act::Stop);
+    u.busy = Some("Ranked grind".into());
+    shots.push(("03-signing-in-stop-hover", u, light, 1.0));
     shots.push(("04-empty", Ui::new(), dark, 1.0));
     let mut u = sample();
     u.launch = Some("teamfighttactics.live".into());
@@ -249,6 +253,11 @@ pub fn run(dir: &str) {
     u.view = View::Settings;
     u.updates = Updates::Checking;
     shots.push(("17-settings-checking", u, light, 1.0));
+    let mut u = sample();
+    u.view = View::Settings;
+    u.updates = Updates::Ready;
+    u.deceive_choosing = true;
+    shots.push(("17b-settings-update-ready-choosing-deceive", u, dark, 1.0));
 
     let deceive = r"C:\Users\someone\AppData\Local\AccountSwitcher\Deceive\25dc5427affed66a\Deceive.exe";
     let chosen = |mut u: Ui| {
