@@ -4,6 +4,25 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-19
+
+An important update, so it installs by itself in the background.
+
+### Added
+
+- A sign-in that is taking too long can now be stopped: press Stop at the end of the account's row. Quit
+  also works while an account is signing in.
+
+### Fixed
+
+- AccountSwitcher no longer waits forever on a Riot Client that has stopped responding.
+- The account being signed in stays in the list, with its Stop button, even when you pick a game it isn't
+  tagged for.
+- Settings says "Update ready" while an update waits for a sign-in to finish, instead of "Checking…".
+- While the window for choosing Deceive is open, the panel says so instead of ignoring clicks on Deceive.
+- When the Riot Client doesn't show its sign-in screen in time, the message now also says what to do if the
+  client was updating.
+
 ## [0.2.12] - 2026-12-13
 
 An important update, so it installs by itself in the background.
