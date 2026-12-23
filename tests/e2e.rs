@@ -1939,6 +1939,99 @@ fn settings_are_saved() {
     h.press("Accent: Violet");
     assert!(wait(5, || h.setting("Appearance").as_deref() == Some("dark")));
     assert!(wait(5, || h.setting("Accent").as_deref() == Some("violet")));
+
+    // All of it is still there after a restart.
+    let pid = h.pid();
+    assert!(h.quit_copy(pid));
+    h.launch(&["--settings"]);
+    let checked = |name: &str| h.control(name).unwrap().3 & STATE_CHECKED != 0;
+    assert_eq!([checked("Usernames"), checked("Ask to close games"), checked("Startup")], [false, true, true]);
+    assert_eq!(h.control("Theme").unwrap().2, "Dark");
+    let violet = h.control("Accent: Violet").unwrap().3;
+    assert!(violet & (STATE_CHECKED | STATE_SELECTED) != 0, "Violet isn't the chosen accent: {violet:#x}");
+}
+
+#[test]
+fn a_list_longer_than_the_screen_scrolls_to_every_account() {
+    let mut h = Harness::new("longlist");
+    for i in 1..=60 {
+        h.add_account(&format!("Account {i:02}"), &format!("sample-{i:02}"), "made-up-1");
+    }
+    h.launch(&["--open"]);
+    assert_eq!(h.account_order().len(), 60);
+    let height = || {
+        let mut r = RECT::default();
+        unsafe { GetClientRect(h.panel(), &mut r) }.unwrap();
+        r.bottom
+    };
+    let on_screen = |name: &str| (0..height()).contains(&h.centre(name).1);
+    let (first, last) = ("Sign in to Account 01", "Sign in to Account 60");
+    assert!(on_screen(first) && !on_screen(last), "the whole list fits, so this shows nothing");
+    // By keyboard, then with the wheel, and a click lands on the account under the pointer.
+    h.key(0x23); // End
+    assert!(wait(5, || on_screen("Settings") && !on_screen(first)), "End didn't reach the foot");
+    h.key(0x24); // Home
+    assert!(wait(5, || on_screen(first) && !on_screen(last)), "Home didn't go back to the top");
+    for _ in 0..100 {
+        h.mouse(WM_MOUSEWHEEL, (10, 10), (-120i16 as u16 as usize) << 16);
+    }
+    assert!(wait(5, || on_screen(last)), "the wheel didn't reach the last account");
+    let at = h.centre(last);
+    h.mouse(WM_LBUTTONDOWN, at, 1);
+    h.mouse(WM_LBUTTONUP, at, 0);
+    assert!(wait(60, || !h.record("signin.txt").is_empty()), "nothing was submitted");
+    assert_eq!(h.record("signin.txt").trim(), "submitted|sample-60|made-up-1|remember=false");
+}
+
+#[test]
+fn the_form_can_be_filled_in_and_saved_from_the_keyboard() {
+    let mut h = Harness::new("formkeys");
+    h.launch(&["--open"]);
+    h.press("Add account");
+    assert!(wait(5, || h.view().as_deref() == Some("Add account")));
+    // Which box Windows sends typing to.
+    let focused = || unsafe {
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        GetGUIThreadInfo(GetWindowThreadProcessId(h.panel(), None), &mut info).unwrap();
+        info.hwndFocus
+    };
+    let post =
+        |i: i32, msg: u32, key: usize| unsafe { PostMessageW(Some(h.field(i)), msg, WPARAM(key), LPARAM(1)).unwrap() };
+    // It opens on the nickname, and Tab goes to the next box.
+    for i in 0..3 {
+        assert!(wait(5, || focused() == h.field(i)), "box {i} isn't focused");
+        if i < 2 {
+            post(i, WM_KEYDOWN, 0x09);
+        }
+    }
+    // Ctrl+Backspace deletes a whole word.
+    h.type_into(0, "Daily draft");
+    unsafe { SendMessageW(h.field(0), 0x00B1, Some(WPARAM(11)), Some(LPARAM(11))) }; // EM_SETSEL: caret to the end
+    post(0, WM_CHAR, 0x7F);
+    assert!(wait(5, || h.text_of(0) == "Daily "), "{:?}", h.text_of(0));
+    h.type_into(1, "sample-daily");
+    h.type_into(2, "made-up-1");
+    post(2, WM_KEYDOWN, 0x0D); // Enter
+    assert!(wait(5, || h.has("Sign in to Daily")), "status: {:?}", h.status());
+    let saved = h.store().password("Daily").expect("no password saved");
+    assert_eq!(String::from_utf16(saved.as_wide()).unwrap(), "made-up-1");
+}
+
+#[test]
+fn windows_shutting_down_ends_the_app_and_removes_the_tray_icon() {
+    let mut h = Harness::new("shutdown");
+    h.launch(&["--open"]);
+    assert!(wait(10, || h.tray.messages().first() == Some(&0)), "tray: {:?}", h.tray.messages());
+    let main = h.window(h.pid(), "AccountSwitcherTray").unwrap();
+    // A shutdown that was called off changes nothing.
+    unsafe { PostMessageW(Some(main), WM_ENDSESSION, WPARAM(0), LPARAM(0)).unwrap() };
+    std::thread::sleep(Duration::from_millis(300));
+    let app = h.app.as_ref().unwrap();
+    assert!(!app.wait(Duration::ZERO), "it quit although the shutdown was called off");
+    unsafe { PostMessageW(Some(main), WM_ENDSESSION, WPARAM(1), LPARAM(0)).unwrap() };
+    assert!(app.wait(Duration::from_secs(10)), "the app didn't end");
+    assert_eq!(app.exit_code(), Some(0));
+    assert_eq!(h.tray.messages().last(), Some(&2), "the tray icon was left behind: {:?}", h.tray.messages());
 }
 
 #[test]
