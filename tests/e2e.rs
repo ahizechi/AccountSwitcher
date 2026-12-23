@@ -780,6 +780,33 @@ fn switching_closes_a_running_game_without_asking() {
     assert!(wait(60, || !h.record("signin.txt").is_empty()));
 }
 
+// Windows' own Credential Manager can save a credential with no password; the app never does.
+#[test]
+fn an_account_with_a_blank_password_asks_for_one_and_leaves_the_game_running() {
+    let mut h = Harness::new("blankpassword");
+    h.add_account("Daily", "sample-daily", "");
+    let game = h.spawn(&h.root.join(r"Riot Games\VALORANT\live\FakeGame.exe"), &[]);
+    assert!(wait(10, || !h.desktop.windows_of(game.pid).is_empty()));
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    let says = "\u{201C}Daily\u{201D} has no saved password. Edit it to add one.";
+    assert!(wait(20, || h.open_by_tray() && h.status() == says), "status: {:?}", h.status());
+    assert!(!game.wait(Duration::ZERO), "the game was closed for a switch that couldn't work");
+    assert_eq!(h.record("services.txt"), "", "the client was started");
+
+    // Editing can't keep a password that isn't there.
+    h.press("Edit Daily");
+    assert!(wait(5, || h.view().as_deref() == Some("Edit account")));
+    h.press("Save");
+    assert!(wait(5, || h.status() == "Enter the password."), "status: {:?}", h.status());
+    h.type_into(2, "made-up-1");
+    h.press("Save");
+    assert!(wait(5, || h.has("Sign in to Daily")), "{:?}", h.names());
+    h.press("Sign in to Daily");
+    assert!(wait(60, || !h.record("signin.txt").is_empty()), "nothing was submitted");
+    assert_eq!(h.record("signin.txt").trim(), "submitted|sample-daily|made-up-1|remember=false");
+}
+
 #[test]
 fn asks_before_closing_a_game_when_set_to() {
     let mut h = Harness::new("ask");

@@ -193,6 +193,9 @@ impl Store {
             Some(p) => p,
             None => {
                 kept = self.password(old).ok_or("The saved password for this account couldn't be read.")?;
+                if kept.is_empty() {
+                    return Err(accounts::Invalid::PasswordEmpty.message().into());
+                }
                 &kept
             }
         };
@@ -239,9 +242,14 @@ impl Store {
         }
     }
 
-    /// The account's password, or None when it isn't saved.
+    /// The account's password, or None when the account isn't saved. Empty when it was saved
+    /// without one, which only another program does (Windows' own Credential Manager, say).
     pub fn password(&self, nickname: &str) -> Option<Secret> {
         self.read(nickname, |c| {
+            // Windows gives no blob at all for an empty password.
+            if c.CredentialBlob.is_null() {
+                return Secret(Vec::new());
+            }
             let bytes = unsafe { std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize) };
             Secret(bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect())
         })

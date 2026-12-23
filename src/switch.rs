@@ -122,6 +122,15 @@ pub fn run(
     let go_on = || if stopped() { Err(STOPPED.to_string()) } else { Ok(()) };
     let gone = || "This account is no longer saved.".to_string();
     let username = store.username(nickname).ok_or_else(gone)?;
+    let saved_password = || match store.password(nickname) {
+        Some(p) if p.is_empty() => {
+            Err(format!("\u{201C}{nickname}\u{201D} has no saved password. Edit it to add one."))
+        }
+        Some(p) => Ok(p),
+        None => Err(gone()),
+    };
+    // Checked before anything is closed, then wiped: it is read again when the form is ready.
+    drop(saved_password()?);
     let exe = riot::client_path().ok_or("Couldn't find the Riot Client. Is it installed?")?;
     let dir = riot::client_dir(&exe).ok_or("Couldn't find the Riot Client's folder.")?;
     // Checked before anything is closed, so a missing or changed Deceive leaves the game running.
@@ -227,7 +236,7 @@ pub fn run(
     if !started.is_empty() {
         return Err(format!("{} is running, so nothing was filled in.", names(&started)));
     }
-    let password = store.password(nickname).ok_or_else(gone)?;
+    let password = saved_password()?;
     go_on()?;
     ui.fill_and_submit(&form, &username, &password, stopped)
 }
