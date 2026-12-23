@@ -1447,6 +1447,45 @@ fn turning_deceive_on_accepts_only_an_official_deceive() {
 }
 
 #[test]
+fn a_form_opened_while_choosing_deceive_keeps_what_was_typed() {
+    let mut h = Harness::new("deceiveform");
+    let deceive = h.deceive();
+    h.launch(&["--open"]);
+    // Once cancelling the dialog, once choosing: the form stays either way, password included.
+    for (nickname, choose) in [("Daily", false), ("Smurf", true)] {
+        h.press("Settings");
+        assert!(wait(5, || h.has("Choose Deceive")), "{:?}", h.names());
+        h.press("Choose Deceive");
+        let dialog = h.open_dialog();
+        // The panel closes as the dialog comes up.
+        let settled = || !h.panel_open() && unsafe { IsWindowVisible(dialog) }.as_bool();
+        assert!(wait(10, settled), "the panel stayed open");
+        assert!(h.open_by_tray(), "the panel didn't open");
+        h.press("Add account");
+        assert!(wait(5, || h.view().as_deref() == Some("Add account")));
+        h.type_into(0, nickname);
+        h.type_into(1, "sample-user");
+        h.type_into(2, "made-up-1");
+        if choose {
+            h.choose_in_dialog(dialog, &deceive);
+            assert!(wait(10, || h.setting("UseDeceive").as_deref() == Some("1")), "Deceive wasn't kept");
+        } else {
+            unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0)).unwrap() }; // IDCANCEL
+            assert!(wait(10, || !h.dialog_up()), "the dialog stayed open");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(wait(5, || h.panel_open()));
+        assert_eq!(h.view().as_deref(), Some("Add account"), "the form was dropped");
+        assert_eq!((h.text_of(0).as_str(), h.text_of(1).as_str()), (nickname, "sample-user"));
+        h.press("Save");
+        assert!(wait(5, || h.has(&format!("Sign in to {nickname}"))), "status: {:?}", h.status());
+        let saved = h.store().password(nickname).expect("no password saved");
+        assert_eq!(String::from_utf16(saved.as_wide()).unwrap(), "made-up-1");
+    }
+    assert!(h.deceive_on());
+}
+
+#[test]
 fn a_chosen_deceive_is_remembered() {
     let mut h = Harness::new("deceivekeep");
     let deceive = h.deceive();

@@ -370,7 +370,8 @@ fn stop_switch(app: &mut App) {
 }
 
 /// The Open dialog closed. A program chosen is checked with GitHub and copied on a worker thread
-/// while the panel says so; the view it was asked from opens again either way.
+/// while the panel says so. Either way the view it was asked from opens again, unless an add/edit
+/// form was opened meanwhile: that stays, with what was typed.
 fn chose_deceive(app: &mut App, chosen: Option<PathBuf>) {
     app.ui.deceive_choosing = false;
     // Quit while the dialog was up: nothing is left to show it in.
@@ -379,7 +380,7 @@ fn chose_deceive(app: &mut App, chosen: Option<PathBuf>) {
         return;
     }
     flyout::show(app);
-    if app.pick_from_settings {
+    if app.pick_from_settings && app.ui.form().is_none() {
         act(app, Act::Settings);
     }
     let Some(chosen) = chosen else {
