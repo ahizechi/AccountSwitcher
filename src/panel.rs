@@ -16,8 +16,8 @@ const LIST_X: f32 = 6.0;
 const LIST_W: f32 = WIDTH - 2.0 * LIST_X;
 /// Where labels start (and right-hand controls end) in the rows.
 const EDGE: f32 = 14.0;
-/// The centre of the rows' leading column (the dot, the plus, a check box, a mark), and where
-/// their text starts after it.
+/// The centre of a leading icon (the plus, a check box, a mark, the back chevron), and where the
+/// text after one starts.
 const LEAD_X: f32 = 22.0;
 const TEXT_X: f32 = 40.0;
 /// The strip along the foot of every view, and its buttons' top and height.
@@ -26,6 +26,10 @@ const FOOT_BTN_Y: f32 = 8.0;
 const FOOT_BTN_H: f32 = 32.0;
 /// A rank's icon in an account row.
 const RANK_ICON: f32 = 18.0;
+/// How heavy every icon's lines are, in px, whatever its size.
+const ICON_W: f32 = 1.4;
+/// The centre of the chevrons that end Settings' rows, so their tips reach the rows' right edge.
+const CHEVRON_X: f32 = WIDTH - EDGE - 3.5;
 /// A row of Settings.
 const SET_ROW_H: f32 = 40.0;
 /// An item of a menu.
@@ -282,7 +286,7 @@ struct Tween {
     dur: f64,
 }
 
-/// Switch knobs and selection pills.
+/// Check boxes, tags, swatch rings and rows finding their place.
 const MOTION_S: f64 = 0.16;
 /// Hover highlights: quick, so they never trail the pointer.
 const HOVER_S: f64 = 0.1;
@@ -948,18 +952,17 @@ impl Cv<'_, '_> {
             p.polyline(pts, c, w);
         }
     }
-    /// An icon drawn on a 16-unit grid, `size` px wide around (cx, cy); `w` is in grid units too.
-    fn icon(&self, cx: f32, cy: f32, size: f32, pts: &[(f32, f32)], c: Rgb, w: f32) {
+    /// An icon drawn on a 16-unit grid, `size` px wide around (cx, cy), at the one weight all share.
+    fn icon(&self, cx: f32, cy: f32, size: f32, pts: &[(f32, f32)], c: Rgb) {
         if self.p.is_some() {
-            self.lines(&icon_pts(cx, cy, size, pts), c, w * size / 16.0);
+            self.lines(&icon_pts(cx, cy, size, pts), c, ICON_W);
         }
     }
     /// A circle outline on the same grid.
-    #[allow(clippy::too_many_arguments)]
-    fn icon_ring(&self, cx: f32, cy: f32, size: f32, at: (f32, f32), r: f32, c: Rgb, w: f32) {
+    fn icon_ring(&self, cx: f32, cy: f32, size: f32, at: (f32, f32), r: f32, c: Rgb) {
         let s = size / 16.0;
         let (x, y) = (cx + (at.0 - 8.0) * s, cy + (at.1 - 8.0) * s);
-        self.stroke(rect(x - r * s, y - r * s, 2.0 * r * s, 2.0 * r * s), r * s, c, 1.0, w * s);
+        self.stroke(rect(x - r * s, y - r * s, 2.0 * r * s, 2.0 * r * s), r * s, c, 1.0, ICON_W);
     }
     fn text(&self, s: &str, f: Font, r: D2D_RECT_F, c: Rgb, a: Align, vc: bool) {
         if let Some(p) = self.p {
@@ -1039,10 +1042,10 @@ impl Cv<'_, '_> {
         let filled = self.fade(key, on, MOTION_S);
         let b = rect(cx - 8.0, cy - 8.0, 16.0, 16.0);
         if filled < 1.0 {
-            self.stroke(inset(b, 0.75), 4.25, t.box_off.mix(t.muted, k), 1.0 - filled, 1.5);
+            self.stroke(inset(b, 0.625), 3.4, t.box_off.mix(t.muted, k), 1.0 - filled, 1.25);
         }
         if filled > 0.0 {
-            self.fill(b, 5.0, t.accent_box, filled);
+            self.fill(b, 4.0, t.accent_box, filled);
             if filled > 0.5 {
                 let tick = [(cx - 3.0, cy + 0.2), (cx - 1.0, cy + 2.2), (cx + 3.0, cy - 2.2)];
                 self.lines(&tick, t.accent_tick, 1.8);
@@ -1059,7 +1062,7 @@ impl Cv<'_, '_> {
         FOOT_H
     }
 
-    /// One saved account: a dot for the one last signed in to, the nickname over the Riot
+    /// One saved account: the nickname (then a dot for the one last signed in to) over the Riot
     /// username and RR, and the rank's icon at the end, which gives way to edit and drag handles
     /// while the row is under the pointer or focused. `lifted`: being dragged. Returns its height.
     fn account(&mut self, y: f32, i: usize, a: &Account, ui: &Ui, lifted: bool) -> f32 {
@@ -1082,13 +1085,9 @@ impl Cv<'_, '_> {
         if !lifted {
             self.fill(row, 8.0, t.hover, lit);
         }
-        if signing_in || last {
-            self.dot(LEAD_X, mid, 3.0, if signing_in { t.accent } else { t.live }, 1.0);
-        }
-
         let edit = rect(LIST_X + LIST_W - 6.0 - 44.0, mid - 14.0, 24.0, 28.0);
         let grip = rect(edit.right, mid - 14.0, 20.0, 28.0);
-        let room = edit.left - 6.0 - TEXT_X;
+        let room = edit.left - 6.0 - EDGE;
         let line2 = if signing_in {
             "Signing in\u{2026}".to_string()
         } else {
@@ -1097,13 +1096,18 @@ impl Cv<'_, '_> {
             [user, rr.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{00B7} ")
         };
         let ink = if busy && !signing_in { t.faint } else { t.text };
-        if line2.is_empty() {
-            self.line(name, Font::BodyMedium, rect(TEXT_X, y, room, h), ink, Align::Left);
-        } else {
-            let top = mid - 17.5;
-            self.line(name, Font::BodyMedium, rect(TEXT_X, top, room, 18.0), ink, Align::Left);
+        let dotted = signing_in || last;
+        let name_room = if dotted { room - 14.0 } else { room };
+        let top = mid - 17.5;
+        let name_at = if line2.is_empty() { rect(EDGE, y, name_room, h) } else { rect(EDGE, top, name_room, 18.0) };
+        self.line(name, Font::BodyMedium, name_at, ink, Align::Left);
+        if dotted {
+            let x = EDGE + self.measure(name, Font::BodyMedium, 1000.0).0.min(name_room) + 9.0;
+            self.dot(x, center(name_at).1 + 0.5, 3.0, if signing_in { t.accent } else { t.live }, 1.0);
+        }
+        if !line2.is_empty() {
             let c2 = if signing_in { t.accent_text } else { t.faint };
-            self.line(&line2, Font::Small, rect(TEXT_X, top + 19.0, room, 16.0), c2, Align::Left);
+            self.line(&line2, Font::Small, rect(EDGE, top + 19.0, room, 16.0), c2, Align::Left);
         }
         // The rank's icon, alone at the row's end, on the column of the drag handle that replaces it
         // (and of the footer's Settings button). Unranked shows nothing, like a rank not read yet;
@@ -1145,7 +1149,7 @@ impl Cv<'_, '_> {
         if tools > 0.0 {
             let pencil = [(11.0, 2.5), (13.5, 5.0), (6.0, 12.5), (2.75, 13.25), (3.5, 10.0), (11.0, 2.5)];
             let (cx, cy) = center(edit);
-            self.icon(cx, cy, 13.0, &pencil, ink, 1.6);
+            self.icon(cx, cy, 13.0, &pencil, ink);
         }
         self.control(edit, 6.0, edit_act, || format!("Edit {name}"), ControlKind::Button, !signing_in, None);
         // The handle: two columns of three dots. Held, it carries the row; it never signs in.
@@ -1181,8 +1185,8 @@ impl Cv<'_, '_> {
         h
     }
 
-    /// One of the form's game tags at (`x`, `y`): "#VAL" on the text boxes' surface when off, on an
-    /// accent tint when on. Returns its right edge.
+    /// One of the form's game tags at (`x`, `y`): "#VAL" on the text boxes' surface, edged in the
+    /// accent when on, as a text box in use is. Returns its right edge.
     fn tag(&mut self, x: f32, y: f32, i: usize, tag: &str, game: &str, on: bool) -> f32 {
         let t = *self.t;
         let label = format!("#{tag}");
@@ -1190,12 +1194,9 @@ impl Cv<'_, '_> {
         let r = rect(x, y, tw + 24.0, TAG_H);
         let k = self.hover_t(Act::Tag(i));
         let lit = self.fade(K_TAG + i as u32, on, MOTION_S);
-        self.fill(r, 8.0, t.field, 1.0 - lit);
-        // A ticked tag's tint deepens a little under the pointer, as an unticked one's edge does.
-        self.fill(r, 8.0, t.accent, (if t.dark { 0.16 } else { 0.10 } + 0.08 * k) * lit);
-        let edge = t.field_line.mix(t.box_off, 0.45 * k).mix(t.accent, lit);
-        self.outline(r, 8.0, edge, 1.0 - 0.45 * lit);
-        let ink = t.muted.mix(t.text, k).mix(t.accent_text, lit);
+        self.fill(r, 8.0, t.field, 1.0);
+        self.outline(r, 8.0, t.field_line.mix(t.box_off, 0.45 * k).mix(t.accent_box, lit), 1.0);
+        let ink = t.muted.mix(t.text, k.max(lit));
         self.line(&label, Font::Label, r, ink, Align::Center);
         self.control(r, 8.0, Act::Tag(i), || game.to_string(), ControlKind::Toggle(on), true, None);
         r.right
@@ -1209,15 +1210,15 @@ impl Cv<'_, '_> {
         let k = self.hover_t(Act::Add);
         self.fill(row, 8.0, t.hover, k);
         let ink = t.muted.mix(t.text, k);
-        self.icon(LEAD_X, y + h / 2.0, 13.0, &[(8.0, 3.0), (8.0, 13.0)], ink, 1.5);
-        self.icon(LEAD_X, y + h / 2.0, 13.0, &[(3.0, 8.0), (13.0, 8.0)], ink, 1.5);
+        self.icon(LEAD_X, y + h / 2.0, 13.0, &[(8.0, 3.0), (8.0, 13.0)], ink);
+        self.icon(LEAD_X, y + h / 2.0, 13.0, &[(3.0, 8.0), (13.0, 8.0)], ink);
         self.line("Add account", Font::Body, rect(TEXT_X, y, LIST_W - TEXT_X, h), ink, Align::Left);
         self.control(row, 8.0, Act::Add, || "Add account".into(), ControlKind::Button, true, None);
         h
     }
 
-    /// A drop-down button ending at `right`: its value and a chevron (pointing up when its menu
-    /// opens upward), on a text box's surface. Returns its area.
+    /// A drop-down button whose content ends at `right`: its value and a chevron (pointing up when
+    /// its menu opens upward), with a wash under the pointer. Returns its area.
     #[allow(clippy::too_many_arguments)]
     fn picker(
         &mut self,
@@ -1240,25 +1241,23 @@ impl Cv<'_, '_> {
             let r = rect(right - w, top, w, h);
             self.fill(r, 8.0, t.hover, k);
             self.line(value, Font::Body, rect(r.left + 8.0, top, tw + 4.0, h), soft(&t).mix(t.text, k), Align::Left);
-            // Small and faint, but drawn at the weight of the panel's other icons (about 1.4 px).
             self.icon(
                 r.right - 6.0 - 6.0,
                 top + h / 2.0,
                 12.0,
                 &[(4.5, 9.5), (8.0, 6.0), (11.5, 9.5)],
                 t.faint.mix(t.muted, k),
-                1.9,
             );
             r
         } else {
-            let tw = self.measure(value, Font::Label, 200.0).0.ceil();
-            let w = 10.0 + tw + 8.0 + 12.0 + 8.0;
-            let r = rect(right - w, top, w, h);
-            self.fill(r, 8.0, t.field, 1.0);
-            self.outline(r, 8.0, t.field_line.mix(t.box_off, 0.45 * k), 1.0);
-            self.line(value, Font::Label, rect(r.left + 10.0, top, tw + 4.0, h), t.text, Align::Left);
-            let chevron = [(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)];
-            self.icon(r.right - 8.0 - 6.0, top + h / 2.0, 12.0, &chevron, t.muted.mix(t.text, k), 1.6);
+            // In a Settings row: its value and chevron where the other rows have theirs.
+            let vw = self.measure(value, Font::Body, 200.0).0.ceil();
+            let text = rect(right - 14.0 - vw - 2.0, top, vw + 2.0, h);
+            let r = rect(text.left - 8.0, top, right + 6.0 - text.left + 8.0, h);
+            self.fill(r, 8.0, t.hover, k);
+            let ink = t.muted.mix(t.text, k);
+            self.line(value, Font::Body, text, ink, Align::Right);
+            self.icon(CHEVRON_X, top + h / 2.0, 14.0, &[(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)], ink);
             r
         };
         self.control(r, 8.0, act, || name.into(), ControlKind::Menu(open), true, Some(value));
@@ -1267,8 +1266,7 @@ impl Cv<'_, '_> {
 
     /// A menu over the panel, its top-left corner at `x`, `y`. Each item is its label, spoken
     /// name, action and whether it is the one chosen (ticked). Drawn last, so it lies over
-    /// everything.
-    /// A menu at (`x`, `y`). It rises in from `from` px away (toward the control it opens from).
+    /// everything. It rises in from `from` px away (toward the control it opens from).
     fn menu(&mut self, x: f32, y: f32, w: f32, from: f32, items: &[(&str, String, Act, bool)]) {
         let k = self.motion.fade_for(K_MENU, 1.0, self.now, MENU_S);
         // The movement goes with animation effects; the fade stays. Only the drawing moves: the
@@ -1298,7 +1296,7 @@ impl Cv<'_, '_> {
             self.line(label, Font::Small, rect(item.left + 10.0, iy, w - 50.0, MENU_ITEM_H), t.text, Align::Left);
             if *on {
                 let tick = [(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)];
-                self.icon(item.right - 8.0 - 7.0, iy + MENU_ITEM_H / 2.0, 14.0, &tick, t.accent_text, 1.6);
+                self.icon(item.right - 8.0 - 7.0, iy + MENU_ITEM_H / 2.0, 14.0, &tick, t.accent_text);
             }
             self.control(item, 6.0, *act, || name.clone(), ControlKind::Choice(*on), true, None);
             iy += MENU_ITEM_H;
@@ -1348,10 +1346,10 @@ impl Cv<'_, '_> {
             [(2.5, 11.5), (4.5, 11.5)],
             [(7.5, 11.5), (13.5, 11.5)],
         ] {
-            self.icon(cx, cy, 15.0, &seg, ink, 1.5);
+            self.icon(cx, cy, 15.0, &seg, ink);
         }
-        self.icon_ring(cx, cy, 15.0, (10.0, 4.5), 1.5, ink, 1.5);
-        self.icon_ring(cx, cy, 15.0, (6.0, 11.5), 1.5, ink, 1.5);
+        self.icon_ring(cx, cy, 15.0, (10.0, 4.5), 1.5, ink);
+        self.icon_ring(cx, cy, 15.0, (6.0, 11.5), 1.5, ink);
     }
 
     /// Width of a footer button with this label (and an icon before it, if any).
@@ -1482,7 +1480,7 @@ impl Cv<'_, '_> {
 
     /// A power symbol: an open ring with a stroke through the gap.
     fn power(&self, cx: f32, cy: f32, ink: Rgb) {
-        self.icon(cx, cy, 13.0, &[(8.0, 2.0), (8.0, 8.0)], ink, 1.6);
+        self.icon(cx, cy, 13.0, &[(8.0, 2.0), (8.0, 8.0)], ink);
         let (ox, oy, r) = (8.0, 7.866, 5.0);
         let pts: Vec<(f32, f32)> = (0..=24)
             .map(|n| {
@@ -1490,22 +1488,22 @@ impl Cv<'_, '_> {
                 (ox + r * a.cos(), oy + r * a.sin())
             })
             .collect();
-        self.icon(cx, cy, 13.0, &pts, ink, 1.6);
+        self.icon(cx, cy, 13.0, &pts, ink);
     }
 
     /// A bin: lid, handle and a tapered body.
     fn bin(&self, cx: f32, cy: f32, ink: Rgb) {
-        self.icon(cx, cy, 13.0, &[(2.5, 4.5), (13.5, 4.5)], ink, 1.5);
-        self.icon(cx, cy, 13.0, &[(6.5, 4.5), (6.5, 3.0), (9.5, 3.0), (9.5, 4.5)], ink, 1.5);
-        self.icon(cx, cy, 13.0, &[(4.0, 4.5), (4.7, 13.0), (11.3, 13.0), (12.0, 4.5)], ink, 1.5);
+        self.icon(cx, cy, 13.0, &[(2.5, 4.5), (13.5, 4.5)], ink);
+        self.icon(cx, cy, 13.0, &[(6.5, 4.5), (6.5, 3.0), (9.5, 3.0), (9.5, 4.5)], ink);
+        self.icon(cx, cy, 13.0, &[(4.0, 4.5), (4.7, 13.0), (11.3, 13.0), (12.0, 4.5)], ink);
     }
 
     /// A ring with a mark inside: "!" for a problem, "i" for information.
     fn mark(&self, cx: f32, cy: f32, size: f32, ink: Rgb, problem: bool) {
-        self.icon_ring(cx, cy, size, (8.0, 8.0), 6.25, ink, 1.5);
+        self.icon_ring(cx, cy, size, (8.0, 8.0), 6.25, ink);
         let s = size / 16.0;
         let (stem, dot) = if problem { ((4.9, 8.5), 11.1) } else { ((7.5, 11.0), 4.9) };
-        self.icon(cx, cy, size, &[(8.0, stem.0), (8.0, stem.1)], ink, 1.5);
+        self.icon(cx, cy, size, &[(8.0, stem.0), (8.0, stem.1)], ink);
         self.dot(cx, cy + (dot - 8.0) * s, 1.05 * s, ink, 1.0);
     }
 
@@ -1515,7 +1513,8 @@ impl Cv<'_, '_> {
         let t = *self.t;
         let (w, gap) = (24.0, 2.0);
         let n = ACCENTS.len() as f32;
-        let x0 = WIDTH - EDGE + 3.0 - n * w - (n - 1.0) * gap;
+        // The last colour's edge, not its ring's, sits on the rows' right edge.
+        let x0 = WIDTH - EDGE + w / 2.0 - 6.5 - n * w - (n - 1.0) * gap;
         let top = y + (SET_ROW_H - w) / 2.0;
         for (i, (name, rgb)) in ACCENTS.iter().enumerate() {
             let r = rect(x0 + i as f32 * (w + gap), top, w, w);
@@ -1525,28 +1524,28 @@ impl Cv<'_, '_> {
             // The ring moves to the chosen colour: the old one fades out as the new one fades in.
             let chosen = self.fade(Anim::Accent as u32 | i as u32, selected, MOTION_S);
             let hover = self.hover_t(Act::Accent(i)) * (1.0 - chosen);
-            let ring = rect(cx - 9.75, cy - 9.75, 19.5, 19.5);
-            self.stroke(ring, 9.75, colour, chosen, 1.5);
+            let ring = rect(cx - 9.25, cy - 9.25, 18.5, 18.5);
+            self.stroke(ring, 9.25, colour, chosen, 1.5);
             // Hover is a fainter, thinner ring, so it never reads as a second choice.
-            self.stroke(ring, 9.75, t.faint, 0.6 * hover, 1.0);
-            self.dot(cx, cy, 7.0, colour, 1.0);
+            self.stroke(ring, 9.25, t.faint, 0.6 * hover, 1.0);
+            self.dot(cx, cy, 6.5, colour, 1.0);
             let label = if rgb.is_none() { "System accent".to_string() } else { name.to_string() };
             let kind = ControlKind::Choice(selected);
             self.control(r, 12.0, Act::Accent(i), || format!("Accent: {label}"), kind, true, None);
         }
     }
 
-    /// The top of a page: a back chevron and the page's name, which goes back when clicked, then a
-    /// rule. Returns where the page's content starts.
+    /// The top of a page: a back chevron and the page's name, which goes back when clicked. Returns
+    /// where the page's content starts.
     fn back_row(&mut self, title: &str) -> f32 {
         let t = *self.t;
         let r = rect(LIST_X, 6.0, LIST_W, 36.0);
         let k = self.hover_t(Act::Back);
         self.fill(r, 8.0, t.hover, k);
-        self.icon(LEAD_X, 24.0, 16.0, &[(10.0, 3.5), (5.5, 8.0), (10.0, 12.5)], t.muted.mix(t.text, k), 1.5);
+        self.icon(LEAD_X, 24.0, 16.0, &[(10.0, 3.5), (5.5, 8.0), (10.0, 12.5)], t.muted.mix(t.text, k));
         self.line(title, Font::Title, rect(TEXT_X, 6.0, LIST_W - TEXT_X, 36.0), t.text, Align::Left);
         self.control(r, 8.0, Act::Back, || format!("Back from {title}"), ControlKind::Button, true, None);
-        42.0 + self.rule(42.0)
+        46.0
     }
 
     /// A message on a card between the content and the foot, its sides `x` in from the panel's: a
@@ -1561,7 +1560,6 @@ impl Cv<'_, '_> {
         let card = rect(x, y, WIDTH - 2.0 * x, h);
         let tint = if problem { ink } else { t.text };
         self.fill(card, 8.0, tint, if t.dark { 0.07 } else { 0.05 });
-        self.outline(card, 8.0, tint, if problem { 0.16 } else { 0.08 });
         self.mark(x + 8.0 + 8.0, y + h / 2.0, 15.0, ink, problem);
         self.para(text, Font::Small, tx, y + (h - th) / 2.0, tw, words);
         h + 6.0
@@ -1577,12 +1575,12 @@ const RIOT_CLIENT: &str = "Riot Client";
 const LAUNCH_MENU_W: f32 = 180.0;
 const THEME_MENU_W: f32 = 140.0;
 
-/// What opens after sign-in, as the picker shows it.
 /// The footer's resting text: between muted and full strength.
 fn soft(t: &Theme) -> Rgb {
     t.muted.mix(t.text, 0.55)
 }
 
+/// What opens after sign-in, as the picker shows it.
 fn launch_name(ui: &Ui) -> &'static str {
     LAUNCH_TARGETS.iter().find(|g| ui.launch.as_deref() == Some(g.2)).map_or(RIOT_CLIENT, |g| g.1)
 }
@@ -1655,7 +1653,7 @@ fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
         let none = format!("No #{tag} accounts");
         let k = c.fade(K_EMPTY, true, MOTION_S);
         let ink = c.t.bg.mix(c.t.muted, k);
-        c.line(&none, Font::Small, rect(TEXT_X, y, LIST_W - TEXT_X, EMPTY_H), ink, Align::Left);
+        c.line(&none, Font::Small, rect(EDGE, y, LIST_W - EDGE, EMPTY_H), ink, Align::Left);
         y += EMPTY_H;
     } else {
         c.fade(K_EMPTY, false, HOVER_S);
@@ -1719,10 +1717,9 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
         _ => ("Choose".to_string(), "Not chosen".to_string()),
     };
     let ink = t.muted.mix(t.text, k);
-    let vw = c.measure(&shown, Font::Small, 200.0).0.ceil();
-    let right = row.right - 6.0;
-    c.icon(right - 7.0, y + SET_ROW_H / 2.0, 14.0, &[(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)], ink, 1.5);
-    c.line(&shown, Font::Small, rect(right - 14.0 - 4.0 - vw - 2.0, y, vw + 2.0, SET_ROW_H), ink, Align::Right);
+    let vw = c.measure(&shown, Font::Body, 200.0).0.ceil();
+    c.icon(CHEVRON_X, y + SET_ROW_H / 2.0, 14.0, &[(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)], ink);
+    c.line(&shown, Font::Body, rect(WIDTH - EDGE - 14.0 - vw - 2.0, y, vw + 2.0, SET_ROW_H), ink, Align::Right);
     c.control(row, 8.0, Act::ChooseDeceive, || "Choose Deceive".into(), ControlKind::Button, true, Some(&value));
     y += SET_ROW_H + 6.0;
     if ui.deceive_checking {
@@ -1748,11 +1745,10 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
 fn confirm_view(c: &mut Cv, games: &str) -> f32 {
     let t = *c.t;
     let text = confirm_text(games);
-    let tw = WIDTH - TEXT_X - EDGE;
+    let tw = WIDTH - 2.0 * EDGE;
     let th = c.measure(&text, Font::Title, tw).1;
     let h = (th + 34.0).max(52.0);
-    c.mark(LEAD_X, h / 2.0, 16.0, t.muted, false);
-    c.para(&text, Font::Title, TEXT_X, (h - th) / 2.0, tw, t.text);
+    c.para(&text, Font::Title, EDGE, (h - th) / 2.0, tw, t.text);
     c.footer_band(h);
     c.buttons(h, &[("Cancel", Act::Cancel, Btn::Quiet), ("Close and sign in", Act::Confirm, Btn::Danger)]);
     h + FOOT_H
