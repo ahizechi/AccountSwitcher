@@ -4,6 +4,24 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.2.14] - 2026-12-23
+
+### Changed
+
+- A tidier panel: names line up with everything else on the left, with the green dot beside the last used
+  account's name. Settings, tags and messages have fewer lines and boxes, and all icons are drawn at the same
+  weight.
+
+### Fixed
+
+- Pressing Stop while a game is closing now leaves the game open if it hasn't closed yet.
+- Stop now works right up to the moment sign-in is pressed, even when the Riot Client is slow.
+- Double-clicking a menu item, or beside an open menu, no longer signs in to the account underneath, and
+  double-clicking Stop no longer opens the account's edit page.
+- A quick click just after opening a page is no longer ignored.
+- Signing in no longer fails when another program holds the Riot Client's settings file for a moment.
+- If AccountSwitcher can't restart after an update, it now tells you when you open it.
+
 ## [0.2.13] - 2026-12-19
 
 An important update, so it installs by itself in the background.
