@@ -4,6 +4,13 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+### Fixed
+
+- A half-filled account form is no longer lost when you finish choosing Deceive from Settings.
+- An account whose saved password is blank now says so before anything closes, instead of failing partway through.
+
 ## [0.2.14] - 2026-12-23
 
 ### Changed
@@ -251,7 +258,10 @@ An important update, so it installs by itself in the background.
 - Settings: theme, accent colour, showing usernames, asking before closing a game, and starting with Windows.
 - The app installs itself, and updates itself when you choose to.
 
-[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.12...HEAD
+[Unreleased]: https://github.com/ahizechi/AccountSwitcher/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.14...v0.3.0
+[0.2.14]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.13...v0.2.14
+[0.2.13]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/ahizechi/AccountSwitcher/compare/v0.2.9...v0.2.10
