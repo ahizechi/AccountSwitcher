@@ -38,7 +38,7 @@ use accountswitcher::{accounts, deceive, install, prefs, procs, profile, rank, r
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
-use windows::Win32::Graphics::Gdi::{SetBkColor, SetTextColor, ValidateRect, HDC, HFONT};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, SetBkColor, SetTextColor, ValidateRect, HDC, HFONT};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
@@ -259,12 +259,34 @@ pub struct App {
     grow_up: bool,
     alpha: f32,
     page_was_moving: bool,
-    /// When a click last opened a page or armed Remove: until a double-click's time has passed,
-    /// a press is the same double-click's second half and isn't meant for what it opened.
-    clicked_open_at: Option<Instant>,
+    /// When and where (on the screen) a click last put something else under the pointer: opened a
+    /// page, opened or closed a menu, armed Remove, started or stopped a switch. Until a
+    /// double-click's time has passed, a press there is the same double-click's second half and
+    /// isn't meant for what is there now.
+    clicked_away: Option<(Instant, POINT)>,
     /// The last paint waited for the screen to refresh and asked for the next frame.
     paced: bool,
     effects: Vec<Fx>,
+}
+
+/// A mouse message's point, on the screen.
+fn screen_point(hwnd: HWND, lparam: LPARAM) -> POINT {
+    let mut at = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+    unsafe {
+        let _ = ClientToScreen(hwnd, &mut at);
+    }
+    at
+}
+
+/// A press at `now` is the second half of a double-click whose first click was at `first`, `when`.
+/// Allows twice Windows' own distance: a shaky double-click on Back must not sign in to the
+/// account that takes its place.
+fn second_half(when: Instant, first: POINT, now: POINT) -> bool {
+    let (time, w, h) =
+        unsafe { (GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)) };
+    when.elapsed() < Duration::from_millis(u64::from(time))
+        && (now.x - first.x).abs() <= w
+        && (now.y - first.y).abs() <= h
 }
 
 impl App {
@@ -930,8 +952,7 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     if !flyout::open(a) {
                         return;
                     }
-                    let double_click = Duration::from_millis(u64::from(GetDoubleClickTime()));
-                    if a.clicked_open_at.is_some_and(|t| t.elapsed() < double_click) {
+                    if a.clicked_away.is_some_and(|(t, at)| second_half(t, at, screen_point(hwnd, lparam))) {
                         return;
                     }
                     if let Some(h) = a.ui.hit(x, y) {
@@ -941,6 +962,7 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         flyout::invalidate(hwnd);
                     } else if a.ui.menu.take().is_some() {
                         // A click outside an open menu only closes it.
+                        a.clicked_away = Some((Instant::now(), screen_point(hwnd, lparam)));
                         flyout::refresh(a);
                     }
                 });
@@ -974,11 +996,16 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         (Some(p), Some(h)) if p == h => {
                             a.ui.focus = Some(h);
                             a.ui.keyboard = false;
-                            let opened = |a: &App| (a.ui.view.page(), a.ui.form().is_some_and(|f| f.remove_armed));
-                            let before = opened(a);
+                            let under = |a: &App| {
+                                let armed = a.ui.form().is_some_and(|f| f.remove_armed);
+                                (a.ui.view.page(), a.ui.menu, armed, a.ui.busy.is_some())
+                            };
+                            let before = under(a);
+                            // Taken first: what it changes can move the window.
+                            let at = screen_point(hwnd, lparam);
                             act(a, h);
-                            if opened(a) != before {
-                                a.clicked_open_at = Some(Instant::now());
+                            if under(a) != before {
+                                a.clicked_away = Some((Instant::now(), at));
                             }
                             if flyout::open(a) {
                                 flyout::redraw(a.panel);
@@ -1369,7 +1396,7 @@ fn main() {
             grow_up: true,
             alpha: 1.0,
             page_was_moving: false,
-            clicked_open_at: None,
+            clicked_away: None,
             paced: false,
             effects: Vec::new(),
         };

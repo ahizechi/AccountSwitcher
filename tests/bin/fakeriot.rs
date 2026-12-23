@@ -28,12 +28,15 @@
 //! `mode.txt` in that folder (which a test can change between switches): `plain` shows an
 //! unmasked password box; `slow` waits five seconds before showing the form; `hang` shows the
 //! window and then stops answering it; `deceive-fails` makes Deceive end without starting the
-//! client, as the real one does when it can't get its certificate.
+//! client, as the real one does when it can't get its certificate; `keeps-open` makes a game stay
+//! open when asked to close, as one asking "leave match?" does; `slow-button` takes three seconds
+//! to answer the first time it is asked about the sign-in button of a filled-in form.
 
 #![windows_subsystem = "windows"]
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::core::{implement, w, Error, IUnknownImpl, Result, BOOL, BSTR, HRESULT, PCWSTR};
@@ -284,7 +287,9 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             },
             WM_CLOSE => {
                 record("closed.txt", &exe_name());
-                let _ = DestroyWindow(hwnd);
+                if !mode("keeps-open") {
+                    let _ = DestroyWindow(hwnd);
+                }
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -369,6 +374,15 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         }
     }
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        if (self.id, property) == (SUBMIT, UIA_IsEnabledPropertyId)
+            && self.submit_enabled()
+            && mode("slow-button")
+            && !ASKED.swap(true, Ordering::SeqCst)
+        {
+            record("client.txt", "button");
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
         let v = match (self.id, property) {
             (USER, UIA_AutomationIdPropertyId) => VARIANT::from("username"),
             (PASS, UIA_AutomationIdPropertyId) => VARIANT::from("password"),

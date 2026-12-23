@@ -157,15 +157,29 @@ pub fn windows_of(procs: &[Process]) -> Vec<HWND> {
     ctx.out
 }
 
-/// Waits until every process has exited, up to `timeout` in all. True when they all did.
-fn wait_all(procs: &[Process], timeout: Duration) -> bool {
+/// How often a wait looks at whether the switch was stopped.
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// Waits until every process has exited, up to `timeout` in all or until `stopped`. True when they
+/// all did.
+fn wait_all(procs: &[Process], timeout: Duration, stopped: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
-    procs.iter().all(|p| p.wait(deadline.saturating_duration_since(Instant::now())))
+    procs.iter().all(|p| loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if p.wait(left.min(STOP_POLL)) {
+            return true;
+        }
+        // One that couldn't be opened can't be waited for.
+        if p.handle.is_none() || left.is_zero() || stopped() {
+            return false;
+        }
+    })
 }
 
 /// Asks each process's windows to close (like clicking X), waits up to `grace`, then ends
-/// whatever is still running. True when every process is gone afterwards.
-pub fn close(procs: &[Process], grace: Duration) -> bool {
+/// whatever is still running. Once `stopped`, it returns at once and ends nothing more. True when
+/// every process is gone afterwards.
+pub fn close(procs: &[Process], grace: Duration, stopped: impl Fn() -> bool) -> bool {
     if procs.is_empty() {
         return true;
     }
@@ -175,14 +189,17 @@ pub fn close(procs: &[Process], grace: Duration) -> bool {
                 let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
-        if wait_all(procs, grace) {
+        if wait_all(procs, grace, &stopped) {
             return true;
         }
     }
     for p in procs {
+        if stopped() {
+            return false;
+        }
         if !p.wait(Duration::ZERO) {
             p.terminate();
         }
     }
-    wait_all(procs, Duration::from_secs(10))
+    wait_all(procs, Duration::from_secs(10), stopped)
 }

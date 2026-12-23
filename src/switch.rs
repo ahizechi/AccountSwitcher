@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::creds::Store;
 use crate::deceive::{self, Unusable};
@@ -21,6 +21,8 @@ use crate::{profile, riot};
 pub const SIGNIN_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a game gets to close normally before it is ended.
 pub const GAME_GRACE: Duration = Duration::from_secs(8);
+/// How long to keep trying to forget the client's saved session while another program holds its file.
+const SESSION_GRACE: Duration = Duration::from_secs(2);
 
 /// A running Riot game and its processes, held open.
 pub struct Running {
@@ -148,7 +150,8 @@ pub fn run(
     let games = running_games();
     let names_of_games = names(&games);
     let game_procs: Vec<Process> = games.into_iter().flat_map(|g| g.procs).collect();
-    if !procs::close(&game_procs, GAME_GRACE) {
+    if !procs::close(&game_procs, GAME_GRACE, stopped) {
+        go_on()?;
         return Err(format!("{names_of_games} didn't close, so the account wasn't switched."));
     }
     // The client keeps no unsaved work, and closing its window only hides it in the tray. A Deceive
@@ -157,15 +160,25 @@ pub fn run(
     go_on()?;
     let mut stale = procs::find(riot::CLIENT_EXES, &dir);
     stale.extend(deceive.map(|d| deceive_procs(&d.exe)).unwrap_or_default());
-    if !procs::close(&stale, Duration::ZERO) {
+    if !procs::close(&stale, Duration::ZERO, stopped) {
+        go_on()?;
         return Err("The Riot Client didn't close, so the account wasn't switched.".into());
     }
     // With "Stay signed in" ticked for the last account, the client would sign straight back in
-    // to it and never show the sign-in screen. Now that it's closed, forget that session.
-    if riot::forget_saved_session().is_err() {
-        return Err("Couldn't sign the Riot Client out of the last account. Open the Riot Client, sign out, \
-            then switch again."
-            .into());
+    // to it and never show the sign-in screen. Now that it's closed, forget that session. Another
+    // program (an antivirus scan, say) can hold the file for a moment, so give it a little time.
+    let deadline = Instant::now() + SESSION_GRACE;
+    loop {
+        go_on()?;
+        if riot::forget_saved_session().is_ok() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("Couldn't sign the Riot Client out of the last account. Open the Riot Client, sign out, \
+                then switch again."
+                .into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
     go_on()?;
     let starter = match &through {

@@ -456,6 +456,12 @@ impl Harness {
         unsafe { PostMessageW(Some(self.panel()), msg, WPARAM(buttons), l).unwrap() };
     }
 
+    fn double_click(&self, at: (i32, i32)) {
+        for (msg, buttons) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            self.mouse(msg, at, buttons);
+        }
+    }
+
     fn key(&self, vk: u16) {
         unsafe { PostMessageW(Some(self.panel()), WM_KEYDOWN, WPARAM(vk as usize), LPARAM(1)).unwrap() };
     }
@@ -548,7 +554,7 @@ impl Drop for Harness {
         // Whatever the app started on the desktop (the stand-in client, a game) goes too.
         for p in accountswitcher::procs::scan(|_| true) {
             if p.inside(&self.root) {
-                accountswitcher::procs::close(&[p], Duration::ZERO);
+                accountswitcher::procs::close(&[p], Duration::ZERO, || false);
             }
         }
         let store = self.store();
@@ -654,7 +660,7 @@ fn adds_edits_renames_and_removes_an_account() {
     assert!(wait(5, || h.status().contains("nickname")), "status: {:?}", h.status());
     h.type_into(0, "smurf");
     h.type_into(1, "sample-daily");
-    h.type_into(2, "PÃ¤sswÃ¶rd âœ“ &<>\"' x");
+    h.type_into(2, "PÃƒÂ¤sswÃƒÂ¶rd Ã¢Å“â€œ &<>\"' x");
     h.press("Save");
     assert!(wait(5, || h.status().contains("already")), "status: {:?}", h.status());
     h.type_into(0, "Daily");
@@ -663,7 +669,7 @@ fn adds_edits_renames_and_removes_an_account() {
     let store = h.store();
     assert_eq!(store.username("Daily").as_deref(), Some("sample-daily"));
     let saved = store.password("Daily").unwrap();
-    assert_eq!(String::from_utf16(saved.as_wide()).unwrap(), "PÃ¤sswÃ¶rd âœ“ &<>\"' x");
+    assert_eq!(String::from_utf16(saved.as_wide()).unwrap(), "PÃƒÂ¤sswÃƒÂ¶rd Ã¢Å“â€œ &<>\"' x");
     drop(saved);
 
     // Editing: the box is for a new password; left empty, the saved one stays. A rename that only
@@ -678,7 +684,7 @@ fn adds_edits_renames_and_removes_an_account() {
     let names: Vec<String> = store.list().into_iter().map(|a| a.nickname).collect();
     assert_eq!(names, ["DAILY", "Smurf"]);
     let kept = store.password("DAILY").unwrap();
-    assert_eq!(String::from_utf16(kept.as_wide()).unwrap(), "PÃ¤sswÃ¶rd âœ“ &<>\"' x");
+    assert_eq!(String::from_utf16(kept.as_wide()).unwrap(), "PÃƒÂ¤sswÃƒÂ¶rd Ã¢Å“â€œ &<>\"' x");
     drop(kept);
 
     // Removing asks for a second press.
@@ -889,6 +895,48 @@ fn a_sign_in_stuck_on_a_client_that_stopped_answering_can_be_stopped() {
     assert_eq!(h.status(), "", "the stopped switch reported back");
 }
 
+/// Starts the app again, which opens the running copy's panel.
+fn open_running_copy(h: &Harness) {
+    assert!(h.spawn(Path::new(APP), &[]).wait(Duration::from_secs(10)));
+    assert!(wait(10, || h.panel_open()));
+}
+
+#[test]
+fn stopping_a_switch_spares_a_game_that_is_still_closing() {
+    let mut h = Harness::new("stopgame");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    std::fs::write(h.root.join(r"record\mode.txt"), "keeps-open").unwrap();
+    let game = h.spawn(&h.root.join(r"Riot Games\VALORANT\live\FakeGame.exe"), &[]);
+    assert!(wait(10, || !h.desktop.windows_of(game.pid).is_empty()));
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(10, || !h.record("closed.txt").is_empty()), "the game wasn't asked to close");
+    open_running_copy(&h);
+    h.press("Stop signing in to Daily");
+    // Longer than a game is given to close by itself.
+    assert!(!game.wait(Duration::from_secs(10)), "the game was ended although the switch was stopped");
+    assert_eq!(h.record("services.txt"), "", "the client was started anyway");
+    // Not stopped, a switch still ends a game that doesn't close.
+    h.press("Sign in to Daily");
+    assert!(game.wait(Duration::from_secs(20)), "the game is still running");
+    assert!(wait(60, || !h.record("signin.txt").is_empty()), "nothing was submitted");
+}
+
+#[test]
+fn stop_holds_while_the_client_is_slow_to_show_its_sign_in_button() {
+    let mut h = Harness::new("stoplate");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    std::fs::write(h.root.join(r"record\mode.txt"), "slow slow-button").unwrap();
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(wait(5, || !h.panel_open()));
+    open_running_copy(&h);
+    assert!(wait(40, || h.record("client.txt").contains("button")), "the form wasn't filled in");
+    h.press("Stop signing in to Daily");
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(h.record("signin.txt"), "", "it signed in after Stop");
+}
+
 #[test]
 fn quit_ends_the_app_while_a_sign_in_is_stuck() {
     let mut h = Harness::new("quitstuck");
@@ -910,13 +958,8 @@ fn a_double_click_acts_once_and_never_on_the_page_it_opens() {
     h.add_account("Daily", "sample-daily", "made-up-1");
     h.launch(&["--settings"]);
     assert!(wait(5, || h.view().as_deref() == Some("Settings")));
-    let double_click = |at: (i32, i32)| {
-        for (msg, buttons) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
-            h.mouse(msg, at, buttons);
-        }
-    };
     // Back sits where the account list's first row appears.
-    double_click(h.centre("Back from Settings"));
+    h.double_click(h.centre("Back from Settings"));
     assert!(wait(5, || h.view().as_deref() == Some("AccountSwitcher")));
     std::thread::sleep(Duration::from_secs(2));
     assert!(h.panel_open(), "the second click signed in to the first account");
@@ -926,7 +969,7 @@ fn a_double_click_acts_once_and_never_on_the_page_it_opens() {
     h.press("Edit Daily");
     assert!(wait(5, || h.view().as_deref() == Some("Edit account")));
     let remove = h.centre("Remove \u{201C}Daily\u{201D}");
-    double_click(remove);
+    h.double_click(remove);
     assert!(wait(5, || h.has("Click again to remove \u{201C}Daily\u{201D}")));
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(h.store().list().len(), 1, "a double-click removed the account");
@@ -934,6 +977,93 @@ fn a_double_click_acts_once_and_never_on_the_page_it_opens() {
     h.mouse(WM_LBUTTONDOWN, remove, 1);
     h.mouse(WM_LBUTTONUP, remove, 0);
     assert!(wait(5, || h.store().list().is_empty()));
+}
+
+#[test]
+fn a_double_click_on_a_menu_never_reaches_what_it_covered() {
+    let mut h = Harness::new("dblmenu");
+    for name in ["Alpha", "Bravo", "Charlie", "Delta"] {
+        h.add_account(name, &format!("sample-{}", name.to_lowercase()), "made-up-1");
+    }
+    h.launch(&["--open"]);
+    let (menu, item) = ("Launch after sign-in", "Launch after sign-in: Valorant");
+    assert!(wait(5, || h.has(menu)));
+    let row = h.centre("Sign in to Alpha");
+    let no_switch = |what: &str| {
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(h.panel_open() && h.status().is_empty(), "{what} signed in to an account: {:?}", h.status());
+        assert_eq!(h.record("client.txt"), "", "{what} started the client");
+    };
+    // The button that opens the menu: it opens once and stays.
+    h.double_click(h.centre(menu));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(h.has(item), "the second click closed the menu again");
+    // An item: chosen, and the account it covered is left alone.
+    h.double_click(h.centre(item));
+    assert!(wait(5, || !h.has(item)));
+    no_switch("a double-click on a menu item");
+    assert_eq!(h.control(menu).unwrap().2, "Valorant");
+    // Outside the menu: that only closes it.
+    h.press(menu);
+    assert!(wait(5, || h.has(item)));
+    std::thread::sleep(Duration::from_secs(1));
+    h.double_click(row);
+    assert!(wait(5, || !h.has(item)));
+    no_switch("a double-click beside the menu");
+}
+
+#[test]
+fn a_double_click_on_stop_only_stops() {
+    let mut h = Harness::new("dblstop");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    switch_into_a_hung_client(&mut h);
+    // Stop covers the place where the row's edit button comes back.
+    h.double_click(h.centre("Edit Daily"));
+    assert!(wait(5, || !h.has("Stop signing in to Daily")), "the switch wasn't stopped");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(h.view().as_deref(), Some("AccountSwitcher"), "the second click opened another page");
+}
+
+#[test]
+fn a_quick_click_elsewhere_on_a_page_just_opened_counts() {
+    let mut h = Harness::new("quickclick");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.launch(&["--settings"]);
+    assert!(wait(5, || h.has("Usernames")));
+    std::thread::sleep(Duration::from_secs(1));
+    let usernames = h.centre("Usernames");
+    let ticked = || h.control("Usernames").map(|c| c.3 & STATE_SYSTEM_CHECKED as i32 != 0);
+    let before = ticked().unwrap();
+    h.press("Back from Settings");
+    assert!(wait(5, || h.has("Settings")));
+    std::thread::sleep(Duration::from_secs(1));
+    for at in [h.centre("Settings"), usernames] {
+        h.mouse(WM_LBUTTONDOWN, at, 1);
+        h.mouse(WM_LBUTTONUP, at, 0);
+    }
+    assert!(wait(3, || ticked() == Some(!before)), "the second click did nothing: {:?}", h.names());
+}
+
+#[test]
+fn a_settings_file_held_for_a_moment_doesnt_stop_the_switch() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut h = Harness::new("brieflock");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    let settings = h.root.join("RiotGamesPrivateSettings.yaml");
+    std::fs::write(&settings, "psl:\r\n    authorization:\r\n        riot-client: \"session-of-sample-other\"\r\n")
+        .unwrap();
+    h.set_env("ACCOUNTSWITCHER_RIOT_SETTINGS", &settings.display().to_string());
+    // The switch reads the file as soon as this client has ended.
+    let client = h.spawn(&h.root.join(r"Riot Games\Riot Client\Riot Client.exe"), &[]);
+    assert!(wait(10, || h.record("client.txt").contains("restored")));
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&settings).unwrap();
+    h.launch(&["--open"]);
+    h.press("Sign in to Daily");
+    assert!(client.wait(Duration::from_secs(20)), "the old client is still running");
+    std::thread::sleep(Duration::from_millis(700));
+    drop(held);
+    assert!(wait(60, || !h.record("signin.txt").is_empty()), "nothing was submitted");
+    assert!(h.record("signin.txt").starts_with("submitted|sample-daily|"), "{}", h.record("signin.txt"));
 }
 
 #[test]
@@ -1037,7 +1167,7 @@ impl Harness {
     /// A stand-in Deceive where a download might sit: a folder with a space and an accent. Tests
     /// run side by side, and Deceive copies are told apart by name, so each test's has its own.
     fn deceive(&self) -> PathBuf {
-        self.deceive_in(r"Downloads\DÃ©ceive 1.18")
+        self.deceive_in(r"Downloads\DÃƒÂ©ceive 1.18")
     }
 
     fn deceive_in(&self, folder: &str) -> PathBuf {
@@ -2419,6 +2549,33 @@ fn installs_a_mandatory_release_in_the_background_soon_after_it_is_published() {
     assert!(!unsafe { IsWindowVisible(panel) }.as_bool(), "a background update opened the panel");
     assert!(wait(10, || !exe.with_extension("exe.old").exists()), "the replaced copy was left behind");
     assert!(h.quit_copy(restarted));
+}
+
+#[test]
+fn an_update_that_cant_restart_the_app_says_so_when_the_panel_opens() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut h = Harness::new("updatestuck");
+    let key = Key::new();
+    let exe = installed(&mut h, &key);
+    let new = next(Version::current());
+    publish(&h.root.join("feed"), new, &build_as(new), &key, Some(new));
+    let child = h.spawn(&exe, &["--open"]);
+    h.app = Some(child);
+    assert!(wait(20, || h.panel_open()));
+    assert!(wait(20, || update::file_version(&exe) == Some(new)), "the update wasn't installed");
+    // Something holds the new copy, so Windows can't start it.
+    let mut held = None;
+    assert!(wait(10, || {
+        held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&exe).ok();
+        held.is_some()
+    }));
+    h.key(0x1B); // Escape closes the panel, and the app tries to restart
+    assert!(wait(5, || !h.panel_open()));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!h.app.as_ref().unwrap().wait(Duration::ZERO), "the app ended without starting the new copy");
+    assert!(h.open_by_tray());
+    assert!(h.status().contains("Quit and start it again"), "status: {:?}", h.status());
+    drop(held);
 }
 
 #[test]

@@ -153,7 +153,13 @@ fn restart(app: &mut App, open: bool) {
             app.updated_to = None;
             app.restart_asked = false;
             app.ui.updates = Updates::Idle;
-            app.ui.error = Some("AccountSwitcher was updated. Quit and start it again to finish.".into());
+            // Closed, or on a page without room for it, the panel shows it when it next opens.
+            let error = Some("AccountSwitcher was updated. Quit and start it again to finish.".into());
+            if flyout::open(app) && matches!(app.ui.view, View::Main | View::Settings) {
+                app.ui.error = error;
+            } else {
+                app.pending_error = error;
+            }
             flyout::refresh(app);
         }
     }

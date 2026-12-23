@@ -201,6 +201,9 @@ impl Automation {
             let pass_box: IUIAutomationValuePattern =
                 form.password.GetCurrentPatternAs(UIA_ValuePatternId).map_err(|_| lost())?;
 
+            if stopped() {
+                return Err(halt());
+            }
             user_box.SetValue(&BSTR::from(username)).map_err(|_| lost())?;
             if stopped() {
                 return Err(halt());
@@ -251,6 +254,10 @@ impl Automation {
                     if b.CurrentIsEnabled().is_ok_and(|e| e.as_bool()) {
                         let invoke: IUIAutomationInvokePattern =
                             b.GetCurrentPatternAs(UIA_InvokePatternId).map_err(|_| lost())?;
+                        // A slow client can take seconds to answer the calls above.
+                        if stopped() {
+                            return Err(halt());
+                        }
                         invoke.Invoke().map_err(|_| lost())?;
                         let _ = SetForegroundWindow(form.window);
                         return Ok(());
