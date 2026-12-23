@@ -624,7 +624,6 @@ const CYCLE_HEAD_LENGTH: f32 = 4.2;
 const CYCLE_HEAD_HALF: f32 = 3.9;
 const CYCLE_HEAD_BACK: f32 = 0.2;
 
-/// The glyph's two arcs (to stroke) and its arrowheads and centre dot (to fill).
 /// A closed hand seen from the back, on a 24-unit grid scaled by `k` from (`x`, `y`): its outline
 /// (four knuckles, the palm, the thumb on the left) and the creases between the fingers.
 fn closed_hand(d2d: &ID2D1Factory, x: f32, y: f32, k: f32) -> Option<(ID2D1PathGeometry, ID2D1PathGeometry)> {
@@ -668,6 +667,7 @@ fn closed_hand(d2d: &ID2D1Factory, x: f32, y: f32, k: f32) -> Option<(ID2D1PathG
     }
 }
 
+/// The glyph's two arcs (to stroke) and its arrowheads and centre dot (to fill).
 fn cycle_glyph(d2d: &ID2D1Factory, x: f32, y: f32, k: f32) -> Option<(ID2D1PathGeometry, ID2D1PathGeometry)> {
     let p = |px: f32, py: f32| Vector2 { X: x + px * k, Y: y + py * k };
     let on = |deg: f32, r: f32| {

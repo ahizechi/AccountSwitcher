@@ -1,6 +1,6 @@
-//! A small, strict JSON reader for the two documents the app reads: Riot's
-//! RiotClientInstalls.json and GitHub's release description. Rejects anything malformed,
-//! duplicate keys, nesting deeper than 32 and input over 1 MiB.
+//! A small, strict JSON reader for what the app reads: Riot's RiotClientInstalls.json, the Riot and
+//! League clients' and Riot's own answers about ranks, and GitHub's lists of releases. Rejects
+//! anything malformed, duplicate keys, nesting deeper than 32 and input over 1 MiB.
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {

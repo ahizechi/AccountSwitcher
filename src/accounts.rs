@@ -152,11 +152,11 @@ fn set_tags(old: &str, new: &str, tags: &[String]) {
 
 // ---- Saved accounts ---------------------------------------------------------------------------
 //
-// A saved account lives in five places: its credential (nickname, username, password), its place
+// A saved account lives in six places: its credential (nickname, username, password), its place
 // in `AccountOrder`, its game tags in `AccountTags`, `LastAccount` when it was the last one signed
-// in to, its player id and VALORANT rank under `Ranks`, and its League ranks under `LeagueRanks`. Only these functions change them, so the five
-// stay in step, and they all
-// match nicknames the one way Credential Manager does: ignoring case.
+// in to, its player id and VALORANT rank under `Ranks`, and its League and TFT ranks under
+// `LeagueRanks`. Only these functions change them, so they stay in step, and they all match
+// nicknames the one way Credential Manager does: ignoring case.
 
 /// Whether two nicknames name the same account.
 pub fn same(a: &str, b: &str) -> bool {

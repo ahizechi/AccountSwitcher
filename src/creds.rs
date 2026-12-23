@@ -206,7 +206,7 @@ impl Store {
         Ok(())
     }
 
-    /// A rename that changes only the case. Credential Manager writes "MAIN" as a second
+    /// A rename that changes only the case. Credential Manager writes "DAILY" as a second
     /// credential beside "Daily" but reads and deletes whichever of the two it finds first, so
     /// saving first and then deleting the old name could delete the new one. The old credential
     /// goes first instead, and is put back if the new one can't be saved.
