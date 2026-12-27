@@ -4,6 +4,23 @@ What changed in each version of AccountSwitcher, newest first.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+### Added
+
+- **Glass**, a new look you can tick in Settings: the panel becomes a sheet of glass that blurs and bends what is
+  behind it. It's off unless you choose it.
+
+### Fixed
+
+- Opening AccountSwitcher again while an update was waiting to finish could take several seconds to show the panel.
+- Emoji in account names are now shown in colour.
+
+### Changed
+
+- Every update now installs by itself in the background, not only important ones. AccountSwitcher still waits until
+  you're not using it before it restarts.
+
 ## [0.3.0] - 2026-12-23
 
 ### Fixed

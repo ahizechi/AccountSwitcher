@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/82af39c6-5057-4a42-ba62-c2f7ce56bca6
 
 <p>
   <img src="docs/flyout.png" height="300" alt="The AccountSwitcher panel: five saved accounts with the last used one marked by a green dot, each with its username, RR and VALORANT rank icon; Add account; and along the foot Deceive (a tick box), what opens after sign-in (Valorant) and Settings">
-  <img src="docs/settings.png" height="300" alt="AccountSwitcher settings: theme, accent colour, check boxes for Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
+  <img src="docs/settings.png" height="300" alt="AccountSwitcher settings: theme, accent colour, check boxes for Glass, Usernames, Ask to close games and Startup, Deceive, the version number and Quit">
   <img src="docs/add.png" height="300" alt="Adding an account: boxes for a nickname, the Riot username and the password, the game tags #VAL, #LOL and #TFT, with Cancel and Save">
 </p>
 
