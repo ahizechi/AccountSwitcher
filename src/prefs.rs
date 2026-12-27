@@ -37,6 +37,8 @@ pub const APPEARANCE: &str = "Appearance";
 /// The accent colour's name ("teal", "violet", ...), or absent for Windows' accent. A name no longer
 /// offered (0.2.7's "blue") means Windows' accent.
 pub const ACCENT: &str = "Accent";
+/// 1 makes the panel out of glass (off unless chosen).
+pub const GLASS: &str = "Glass";
 /// Set once the tray icon has been moved out of the overflow area (first run only).
 pub const TRAY_PROMOTED: &str = "TrayPromoted";
 

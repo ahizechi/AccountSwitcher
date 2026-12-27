@@ -11,8 +11,9 @@ use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 
-use crate::gfx::{Gfx, Paint, Rgb, Theme};
-use crate::panel::{Account, Act, Drag, Form, Menu, Ui, Updates, View, FOOT_H, ROWS_TOP, WIDTH};
+use crate::gfx::{Align, Font, Gfx, Paint, Rgb, Surface, Theme};
+use crate::glass::Sheet;
+use crate::panel::{Account, Act, Drag, Form, Menu, Ui, Updates, View, FOOT_H, ROWS_TOP, SHEET_ROUND, WIDTH};
 
 fn account(nickname: &str, username: &str) -> Account {
     Account {
@@ -171,6 +172,194 @@ pub(crate) fn save_png(bmp: &IWICBitmap, path: &Path) -> windows::core::Result<(
         frame.Commit()?;
         enc.Commit()?;
         Ok(())
+    }
+}
+
+/// What is behind the glass: a wallpaper with a document partly behind the panel, or the hardest
+/// things to read over.
+#[derive(Clone, Copy)]
+enum Desktop {
+    Usual,
+    Plain(u32),
+    /// A page of large text, black on white or the other way round.
+    Text(bool),
+}
+
+impl Desktop {
+    fn draw(self, p: &Paint, w: f32, h: f32, dark: bool) {
+        use crate::gfx::rect;
+        match self {
+            Desktop::Usual => {
+                let (sky, hill, sun, sea) = if dark {
+                    (0x2B2A5E, 0x5B2A6E, 0xE0785A, 0x2F7F8F)
+                } else {
+                    (0x8FC6F0, 0xF3C6D8, 0xF7B267, 0x4F9DDB)
+                };
+                for i in 0..h as i32 {
+                    p.fill(rect(0.0, i as f32, w, 1.5), 0.0, Rgb(sky).mix(Rgb(hill), i as f32 / h), 1.0);
+                }
+                p.circle(60.0, h * 0.75, 95.0, Rgb(sun), 1.0);
+                p.circle(330.0, 90.0, 80.0, Rgb(sea), 1.0);
+                p.fill(rect(150.0, 135.0, 260.0, 170.0), 8.0, Rgb(if dark { 0x1B1D22 } else { 0xFFFFFF }), 1.0);
+                for i in 0..8 {
+                    let line = rect(166.0, 153.0 + i as f32 * 18.0, 170.0 - (i % 3) as f32 * 28.0, 5.0);
+                    p.fill(line, 2.5, Rgb(0x8A8F99), 0.8);
+                }
+            }
+            Desktop::Plain(c) => p.fill(rect(0.0, 0.0, w, h), 0.0, Rgb(c), 1.0),
+            Desktop::Text(black) => {
+                let (page, ink) = if black { (0xFFFFFF, 0) } else { (0, 0xFFFFFF) };
+                p.fill(rect(0.0, 0.0, w, h), 0.0, Rgb(page), 1.0);
+                for i in 0..(h / 26.0) as i32 {
+                    let line = rect(-8.0 * (i % 4) as f32, i as f32 * 26.0, 700.0, 26.0);
+                    p.text(
+                        "The quick brown fox jumps over the lazy dog",
+                        Font::Title,
+                        line,
+                        Rgb(ink),
+                        Align::Left,
+                        true,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The panel as glass over a desktop, with its shadow, drawn as the window draws it.
+fn render_glass(
+    g: &Gfx,
+    ui: &mut Ui,
+    t: &Theme,
+    scale: f32,
+    desktop: Desktop,
+    path: &Path,
+) -> windows::core::Result<()> {
+    let t = t.on_glass();
+    let h = (ui.render(g, None, &t, 0).min(ui.viewport) * scale).round() as i32;
+    let w = (WIDTH * scale).round() as i32;
+    let m = Sheet::around(scale);
+    let (fw, fh) = (w + m * 2, h + m * 2);
+    let (dw, dh) = (fw as f32 / scale, fh as f32 / scale);
+    let none = windows::core::Error::empty;
+    let back = Surface::new(g, fw, fh).ok_or_else(none)?;
+    let paint = |s: &Surface, h: i32, f: &mut dyn FnMut(&Paint)| unsafe {
+        s.begin(h);
+        s.rt.SetDpi(96.0 * scale, 96.0 * scale);
+        s.rt.SetTransform(&windows_numerics::Matrix3x2::identity());
+        s.rt.BeginDraw();
+        s.rt.Clear(None);
+        f(&Paint::new(&s.rt, g)?);
+        s.rt.EndDraw(None, None)
+    };
+    let copy = |s: &Surface| {
+        let mut px = Vec::new();
+        s.edit(|from| px = from.to_vec());
+        px
+    };
+    paint(&back, fh, &mut |p| desktop.draw(p, dw, dh, t.dark))?;
+    let mut sheet = Sheet::from(fw as usize, fh as usize, scale, copy(&back)).ok_or_else(none)?;
+    let panel = Surface::new(g, w, h).ok_or_else(none)?;
+    paint(&panel, h, &mut |p| {
+        let _ = sheet.draw(p, &t.sheet(SHEET_ROUND, ui.frosted), 0, h as usize);
+        ui.draw(g, p, &t, 0);
+    })?;
+    panel.edit(|px| sheet.trim(px, w as usize));
+    let (panel, shadow) = (copy(&panel), sheet.take_shadow().unwrap_or_default());
+    unsafe {
+        let (bmp, rt) = g.bitmap_target(fw as u32, fh as u32, scale)?;
+        rt.BeginDraw();
+        let p = Paint::new(&rt, g)?;
+        desktop.draw(&p, dw, dh, t.dark);
+        p.picture(0, 0, fw, &shadow);
+        p.picture(m, m, w, &panel);
+        rt.EndDraw(None, None)?;
+        save_png(&bmp, path)
+    }
+}
+
+/// Every kind of view as glass over a wallpaper, then the views with the most small text over the
+/// hardest things to read over.
+fn glass_shots(g: &Gfx, dir: &Path, log: &mut String) {
+    type Set = fn(&mut Ui);
+    let views: Vec<(&str, Set)> = vec![
+        ("main", (|u| u.hover = Some(Act::Switch(1)))),
+        (
+            "main-menu",
+            (|u| {
+                u.menu = Some(Menu::Launch);
+                u.hover = Some(Act::Launch(1));
+            }),
+        ),
+        (
+            "main-busy-error",
+            (|u| {
+                u.busy = Some("Ranked grind".into());
+                u.error = Some("The Riot Client didn't open within 2 minutes.".into());
+            }),
+        ),
+        ("main-drag", (|u| u.drag = Some(Drag { from: 0, y: ROWS_TOP + 60.0, grab: 20.0 }))),
+        (
+            "main-scrolled",
+            (|u| {
+                u.viewport = 200.0;
+                u.scroll = 30.0;
+            }),
+        ),
+        (
+            "settings",
+            (|u| {
+                u.view = View::Settings;
+                u.hover = Some(Act::Glass);
+            }),
+        ),
+        (
+            "settings-menu",
+            (|u| {
+                u.view = View::Settings;
+                u.menu = Some(Menu::Theme);
+            }),
+        ),
+        (
+            "form",
+            (|u| {
+                u.view = View::Form(Form {
+                    editing: Some("Smurf".into()),
+                    error: Some("Another saved account already uses this nickname.".into()),
+                    remove_armed: true,
+                    tags: vec!["LOL".into()],
+                });
+                u.field_text = ["Daily".into(), "sample-alt".into()];
+                u.focus = Some(Act::Field(0));
+            }),
+        ),
+        ("confirm", (|u| u.view = View::Confirm { nickname: "Daily".into(), games: "Valorant".into(), count: 1 })),
+        ("frosted", (|u| u.frosted = true)),
+    ];
+    let hard = [
+        ("white", Desktop::Plain(0xFFFFFF)),
+        ("black", Desktop::Plain(0)),
+        ("yellow", Desktop::Plain(0xFFD400)),
+        ("text", Desktop::Text(true)),
+        ("text-light", Desktop::Text(false)),
+    ];
+    for dark in [true, false] {
+        let t = Theme::new(dark, Rgb(0x0078D4));
+        let look = if dark { "dark" } else { "light" };
+        for (view, set) in &views {
+            let tough = matches!(*view, "main" | "settings" | "form" | "main-busy-error" | "main-menu");
+            let over = std::iter::once(("", Desktop::Usual)).chain(hard.into_iter().filter(|_| tough));
+            for (name, desktop) in over {
+                let name = format!("60-glass-{view}-{look}{}{name}", if name.is_empty() { "" } else { "-" });
+                let mut ui = sample();
+                ui.glass = true;
+                set(&mut ui);
+                match render_glass(g, &mut ui, &t, 1.5, desktop, &dir.join(format!("{name}.png"))) {
+                    Ok(()) => log.push_str(&format!("{name}: ok\n")),
+                    Err(e) => log.push_str(&format!("{name}: {e}\n")),
+                }
+            }
+        }
     }
 }
 
@@ -475,6 +664,7 @@ pub fn run(dir: &str) {
         Ok(()) => log.push_str("43-launch-menu-opening-200pct: ok\n"),
         Err(e) => log.push_str(&format!("43-launch-menu-opening-200pct: {e}\n")),
     }
+    glass_shots(&g, dir, &mut log);
     match render_tray(&g, &dir.join("14-tray-glyph.png")) {
         Ok(()) => log.push_str("14-tray-glyph: ok\n"),
         Err(e) => log.push_str(&format!("14-tray-glyph: {e}\n")),

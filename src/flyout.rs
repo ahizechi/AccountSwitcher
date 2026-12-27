@@ -1,5 +1,6 @@
 //! The flyout window: where it opens, showing and hiding it, and painting the panel.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use accountswitcher::{accounts, deceive, prefs, riot};
@@ -18,7 +19,7 @@ use windows_numerics::Matrix3x2;
 
 use crate::gfx::{self, Paint};
 use crate::panel::{self, Account, Act, View};
-use crate::{form, App, Fx, Win, WM_ACCESS_NOTIFY};
+use crate::{form, glass, theme, App, Fx, Win, WM_ACCESS_NOTIFY};
 
 fn scale_of(hwnd: HWND) -> f32 {
     let dpi = unsafe { GetDpiForWindow(hwnd) };
@@ -105,6 +106,9 @@ fn place(app: &mut App, show: bool) {
         // Grows and shrinks from the edge nearest the tray icon, so that edge stays put.
         app.grow_up = app.anchor.y > (info.rcWork.top + info.rcWork.bottom) / 2;
         app.ui.viewport = h as f32 / layout_scale;
+        // Every place it can reach as its height changes: the work area, less the gap around it.
+        let gap = (info.rcWork.bottom - r.bottom).min(r.top - info.rcWork.top).max(0);
+        app.column = RECT { top: info.rcWork.top + gap, bottom: info.rcWork.bottom - gap, ..r };
         app.ui.scroll_by(0.0);
         if app.ui.keyboard {
             app.ui.reveal_focus();
@@ -113,13 +117,23 @@ fn place(app: &mut App, show: bool) {
     if show {
         let now = qpc();
         let from = if matches!(app.win, Win::Closing { .. }) { app.alpha } else { 0.0 };
+        // Closing, it is still on the screen, and what is behind it hasn't changed.
+        let hidden = !visible(app);
         app.win = Win::Open;
+        if hidden {
+            app.pane = Pane::new(app);
+            dress(app);
+        }
         app.ui.motion.start_fade(panel::Anim::Alpha as u32, from, 1.0, now, OPEN_S);
         if from == 0.0 {
             app.ui.motion.start(panel::Anim::Lift as u32, 1.0, 0.0, now, LIFT_S);
         }
         frame(app, true);
     } else {
+        // The screen changed under it (another monitor or scale): the glass needs a new look.
+        if app.pane.as_ref().is_some_and(|p| (p.column, p.scale) != (app.column, app.target_scale)) {
+            remake(app);
+        }
         // The window takes its new size in paint, just before drawing: resizing here would let
         // the screen show the new area unpainted (black) for a frame.
         invalidate(app.panel);
@@ -146,6 +160,18 @@ fn frame(app: &mut App, show: bool) {
     let (top, lift) = if app.grow_up { (r.bottom - h, lift) } else { (r.top, -lift) };
     app.alpha = alpha;
     let state = (r.left, top + lift, r.right - r.left, h, (alpha * 255.0).round() as u8);
+    app.at = state;
+    if app.pane.is_some() {
+        // Drawing it also moves, sizes and fades it, all at the same moment.
+        if show {
+            paint(app);
+            app.fx(Fx::Under { hwnd: app.shadow, over: app.panel });
+            let flags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE;
+            app.fx(Fx::Place { hwnd: app.panel, topmost: true, x: 0, y: 0, w: 0, h: 0, flags });
+            app.fx(Fx::Under { hwnd: app.shadow, over: app.panel });
+        }
+        return;
+    }
     let now_shown = on_screen(app.panel);
     if now_shown == Some(state) && !show {
         return;
@@ -165,6 +191,94 @@ fn frame(app: &mut App, show: bool) {
     app.fx(Fx::Alpha(app.panel, state.4));
     let flags = if show { SWP_SHOWWINDOW } else { SWP_NOZORDER | SWP_NOACTIVATE };
     app.fx(Fx::Place { hwnd: app.panel, topmost: true, x: state.0, y: state.1, w: state.2, h: state.3, flags });
+}
+
+/// The panel made of glass, while it is open: its picture of what is behind, and what it and its
+/// shadow are drawn on.
+pub struct Pane {
+    column: RECT,
+    scale: f32,
+    sheet: glass::Sheet,
+    canvas: Rc<gfx::Surface>,
+    shadow: Rc<gfx::Surface>,
+}
+
+impl Pane {
+    /// None when glass is off, or can't be made: the panel is then its ordinary self.
+    fn new(app: &mut App) -> Option<Pane> {
+        if !app.ui.glass {
+            return None;
+        }
+        app.ui.frosted = !theme::transparency_on();
+        let (r, scale) = (app.column, app.target_scale);
+        let sheet = glass::Sheet::over(r, scale)?;
+        let (w, h, m) = (r.right - r.left, r.bottom - r.top, glass::Sheet::around(scale) * 2);
+        let canvas = Rc::new(gfx::Surface::new(&app.gfx, w, h)?);
+        let shadow = Rc::new(gfx::Surface::new(&app.gfx, w + m, h + m)?);
+        Some(Pane { column: r, scale, sheet, canvas, shadow })
+    }
+}
+
+/// Readies the window for how it is drawn: each pixel's own opacity and no frame on glass, else one
+/// opacity for all of it and Windows' rounded frame. Windows forgets the one when the other is asked for
+/// only if the window stops being layered in between.
+fn dress(app: &mut App) {
+    app.fx(Fx::Layered(app.panel, false));
+    app.fx(Fx::Layered(app.panel, true));
+    theme::apply_dwm(app.panel, &app.theme, app.pane.is_some());
+    // On glass the panel draws the text boxes (`form::shots`); what they draw themselves stays unseen.
+    for field in app.fields {
+        app.fx(Fx::Layered(field, app.pane.is_some()));
+        if app.pane.is_some() {
+            app.fx(Fx::Alpha(field, 1)); // at 0 it would no longer be clicked
+        }
+    }
+}
+
+/// Makes the open panel again, as glass or not, as Settings now says. It is taken off the screen for a
+/// moment first (without losing the keyboard), so the glass doesn't show the panel itself.
+pub fn remake(app: &mut App) {
+    if !visible(app) || app.remaking {
+        return;
+    }
+    app.remaking = true;
+    app.fx(Fx::Cloak(app.panel, true));
+    app.fx(Fx::Show(app.shadow, SW_HIDE));
+    // Windows only forgets how it was drawn once it is hidden. `SWP_NOACTIVATE` leaves it the keyboard,
+    // which `ShowWindow` would hand to another program.
+    app.fx(shown(app, SWP_HIDEWINDOW));
+    app.fx(Fx::Remake);
+}
+
+/// Hides or shows the panel where it is, leaving the keyboard with whoever has it.
+fn shown(app: &App, how: SET_WINDOW_POS_FLAGS) -> Fx {
+    let flags = how | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    Fx::Place { hwnd: app.panel, topmost: true, x: 0, y: 0, w: 0, h: 0, flags }
+}
+
+/// The panel is off the screen: look at what is behind it, and bring it back.
+pub fn remade(app: &mut App) {
+    app.remaking = false;
+    app.pane = None;
+    app.rt = None;
+    if visible(app) {
+        app.pane = Pane::new(app);
+        dress(app);
+        if open(app) {
+            app.ui.motion.start_fade(panel::Anim::Alpha as u32, 0.0, 1.0, qpc(), OPEN_S);
+        }
+        frame(app, false);
+        if app.pane.is_some() {
+            app.fx(Fx::Under { hwnd: app.shadow, over: app.panel });
+        } else {
+            app.fx(Fx::Alpha(app.panel, app.at.4));
+        }
+        form::place_fields(app);
+        app.fx(shown(app, SWP_SHOWWINDOW));
+        // Drawn before it is back on the screen.
+        app.fx(Fx::Repaint(app.panel));
+    }
+    app.fx(Fx::Cloak(app.panel, false));
 }
 
 /// Where the window is and how opaque, as Windows has it: left, top, width, height, alpha. None
@@ -205,6 +319,7 @@ pub fn load(app: &mut App) {
     app.ui.deceive = chosen && prefs::get_bool(prefs::USE_DECEIVE, false);
     app.ui.show_usernames = prefs::get_bool(prefs::SHOW_USERNAMES, true);
     app.ui.startup = prefs::starts_with_windows();
+    app.ui.glass = prefs::get_bool(prefs::GLASS, false);
 }
 
 /// Shows another page of the panel, starting it afresh: no error, the given focus, scrolled to
@@ -291,6 +406,9 @@ fn finish_hide(app: &mut App) {
     app.win = Win::Hidden { since };
     app.paced = false;
     app.rt = None; // release the render target while hidden
+    app.pane = None;
+    app.field_shots.clear();
+    app.fx(Fx::Show(app.shadow, SW_HIDE));
     app.fx(Fx::Show(app.panel, SW_HIDE));
     app.fx(Fx::Layered(app.panel, false));
     if app.ui.form().is_none() {
@@ -388,9 +506,51 @@ pub fn paint(app: &mut App) {
     let hwnd = app.panel;
     unsafe {
         let _ = ValidateRect(Some(hwnd), None);
-        if !visible(app) {
-            return;
+    }
+    if !visible(app) {
+        return;
+    }
+    let now = qpc();
+    match app.pane.take() {
+        Some(mut pane) => {
+            let drawn = draw_glass(app, &mut pane, now);
+            app.pane = Some(pane);
+            if !drawn {
+                // It can't be drawn: glass is only a look, so carry on without.
+                app.ui.glass = false;
+                remake(app);
+            }
         }
+        None => draw_plain(app, now),
+    }
+    // The text boxes appear once the form has slid in.
+    let page_moving = app.ui.page_moving(now);
+    if app.page_was_moving && !page_moving {
+        form::place_fields(app);
+        if app.pane.is_some() {
+            invalidate(hwnd);
+        }
+    }
+    app.page_was_moving = page_moving;
+    let closing = matches!(app.win, Win::Closing { .. });
+    if closing && app.alpha <= 0.0 {
+        finish_hide(app);
+        return;
+    }
+    // While anything moves, draw the next frame as soon as the screen has shown this one.
+    let moving = app.ui.motion.running(now) || closing;
+    app.paced = moving;
+    if moving {
+        unsafe {
+            let _ = DwmFlush();
+        }
+        invalidate(hwnd);
+    }
+}
+
+fn draw_plain(app: &mut App, now: i64) {
+    let hwnd = app.panel;
+    unsafe {
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
         let (w, h) = ((rc.right - rc.left).max(1) as u32, (rc.bottom - rc.top).max(1) as u32);
@@ -406,38 +566,64 @@ pub fn paint(app: &mut App) {
         rt.SetDpi(dpi, dpi);
         rt.BeginDraw();
         rt.Clear(Some(&app.theme.bg.f(1.0)));
-        rt.SetTransform(&Matrix3x2::translation(0.0, -app.ui.scroll));
-        let now = qpc();
         if let Ok(p) = Paint::new(&rt, &app.gfx) {
-            app.ui.render(&app.gfx, Some(&p), &app.theme, now);
-            let overflow = app.ui.content_height - app.ui.viewport;
-            if overflow > 0.5 {
-                let height = (app.ui.viewport * app.ui.viewport / app.ui.content_height).max(16.0);
-                let top = app.ui.scroll + (app.ui.viewport - height) * app.ui.scroll / overflow;
-                p.fill(gfx::rect(panel::WIDTH - 5.0, top, 3.0, height), 1.5, app.theme.muted, 0.8);
-            }
+            app.ui.draw(&app.gfx, &p, &app.theme, now);
         }
         if rt.EndDraw(None, None).is_err() {
             app.rt = None; // device lost: recreate on the next paint
             invalidate(hwnd);
         }
-        // The text boxes appear once the form has slid in.
-        let page_moving = app.ui.page_moving(now);
-        if app.page_was_moving && !page_moving {
-            form::place_fields(app);
+    }
+}
+
+/// Draws the glass, the panel on it and its shadow, and shows them at this moment's place, height and
+/// opacity (`App::at`). False if it can't.
+fn draw_glass(app: &mut App, pane: &mut Pane, now: i64) -> bool {
+    let (x, y, w, h, alpha) = app.at;
+    let theme = app.theme.on_glass();
+    // The glass bends what is behind where it comes to rest, not where it is as it rises in.
+    let top = if app.grow_up { app.target.bottom - h } else { app.target.top } - pane.column.top;
+    let h = h.min(pane.canvas.h);
+    let rt = &pane.canvas.rt;
+    if !pane.canvas.begin(h) {
+        return false;
+    }
+    let mut drawn = false;
+    unsafe {
+        rt.SetDpi(pane.scale * 96.0, pane.scale * 96.0);
+        rt.SetTransform(&Matrix3x2::identity());
+        rt.BeginDraw();
+        rt.Clear(None);
+        if let Ok(p) = Paint::new(rt, &app.gfx) {
+            let glass = theme.sheet(panel::SHEET_ROUND, app.ui.frosted);
+            drawn = pane.sheet.draw(&p, &glass, top.max(0) as usize, h as usize).is_ok();
+            app.ui.draw(&app.gfx, &p, &theme, now);
+            rt.SetTransform(&Matrix3x2::identity());
+            for shot in &app.field_shots {
+                p.picture(shot.x, shot.y, shot.w, &shot.px);
+            }
+            if let Some(c) = form::caret(app) {
+                let k = 1.0 / pane.scale;
+                let r = gfx::rect(
+                    c.left as f32 * k,
+                    c.top as f32 * k,
+                    (c.right - c.left) as f32 * k,
+                    (c.bottom - c.top) as f32 * k,
+                );
+                p.fill(r, 0.0, theme.text, 1.0);
+            }
         }
-        app.page_was_moving = page_moving;
-        let closing = matches!(app.win, Win::Closing { .. });
-        if closing && app.alpha <= 0.0 {
-            finish_hide(app);
-            return;
-        }
-        // While anything moves, draw the next frame as soon as the screen has shown this one.
-        let moving = app.ui.motion.running(now) || closing;
-        app.paced = moving;
-        if moving {
-            let _ = DwmFlush();
-            invalidate(hwnd);
+        if rt.EndDraw(None, None).is_err() || !drawn {
+            return false;
         }
     }
+    pane.canvas.edit(|px| pane.sheet.trim(px, w as usize));
+    if let Some(px) = pane.sheet.take_shadow() {
+        pane.shadow.edit(|to| to[..px.len()].copy_from_slice(&px));
+    }
+    let m = glass::Sheet::around(pane.scale);
+    let at = POINT { x: x - m, y: y - m };
+    app.fx(Fx::Layer { hwnd: app.shadow, picture: pane.shadow.clone(), at, h: h + m * 2, alpha });
+    app.fx(Fx::Layer { hwnd: app.panel, picture: pane.canvas.clone(), at: POINT { x, y }, h, alpha });
+    true
 }

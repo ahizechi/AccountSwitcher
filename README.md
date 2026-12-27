@@ -51,6 +51,7 @@ the clock.
 - **Reorder accounts:** point at an account and drag it by the dotted handle at the end of its row. With the keyboard, move to an
   account and press **Alt+Up** or **Alt+Down**. The order is kept.
 - **Settings** (the sliders button at the bottom): choose a light or dark look and a colour, then tick or untick:
+  - **Glass:** turn the panel into a sheet of glass, with what is behind it showing through.
   - **Usernames:** show each account's Riot username. Untick it to hide them, which is handy when streaming.
   - **Ask to close games:** ask before closing a running game. Unticked, switching closes it straight away.
   - **Startup:** start AccountSwitcher with Windows.

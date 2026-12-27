@@ -2,17 +2,24 @@
 //! removing the account. The password is read straight into a `Secret` and never kept in a
 //! `String`.
 
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
 use accountswitcher::accounts;
 use accountswitcher::creds::{wipe, Secret};
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::DeleteObject;
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, FillRect, GdiFlush, GetStockObject, MapWindowPoints,
+    SelectObject, BLACK_BRUSH, DIB_RGB_COLORS, HBRUSH, WHITE_BRUSH,
+};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{CLSID_AccPropServices, IAccPropServices, Name_Property_GUID, PROPID_ACC_NAME};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::flyout;
+use crate::gfx::pixels;
 use crate::panel::{field_name, Act, Form, View, FIELD_NAMES};
 use crate::{App, Fx};
 
@@ -24,6 +31,8 @@ const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETMARGINS: u32 = 0x00D3;
 const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 pub const EN_SETFOCUS: u32 = 0x0100;
+pub const EN_CHANGE: u32 = 0x0300;
+pub const CARET_TIMER: usize = 1;
 /// Control IDs of the text boxes are FIELD_ID + index.
 pub const FIELD_ID: usize = 100;
 const PASSWORD: usize = 2;
@@ -115,6 +124,111 @@ pub fn place_fields(app: &mut App) {
             }
             None => app.fx(Fx::Show(f, SW_HIDE)),
         }
+    }
+}
+
+/// A text box as it looks now, for a glass panel: Windows doesn't draw a window's child windows when
+/// each of its pixels has its own opacity, so the panel draws them. The boxes stay what is typed in,
+/// clicked and read out. A password is only ever seen as the bullets the box draws.
+pub struct Shot {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub px: Vec<[u8; 4]>,
+}
+
+/// What the boxes are drawn on at the moment, for `WM_CTLCOLOREDIT`: 0 their usual colour, else black
+/// (1) or white (2).
+static PLATE: AtomicU8 = AtomicU8::new(0);
+
+pub fn plate() -> Option<(COLORREF, HBRUSH)> {
+    let (colour, brush) = match PLATE.load(Relaxed) {
+        1 => (0, BLACK_BRUSH),
+        2 => (0xFFFFFF, WHITE_BRUSH),
+        _ => return None,
+    };
+    Some((COLORREF(colour), HBRUSH(unsafe { GetStockObject(brush) }.0)))
+}
+
+/// Pictures the boxes that are showing. They ask the panel for their colours as they draw, so this
+/// runs while the app state is free.
+pub fn shots(panel: HWND, fields: [HWND; 3]) -> Vec<Shot> {
+    fields.into_iter().filter(|f| unsafe { IsWindowVisible(*f) }.as_bool()).filter_map(|f| shot(panel, f)).collect()
+}
+
+/// Drawn once on black and once on white: what differs between the two is what shows through.
+fn shot(panel: HWND, field: HWND) -> Option<Shot> {
+    unsafe {
+        let mut rc = RECT::default();
+        GetClientRect(field, &mut rc).ok()?;
+        let (w, h) = (rc.right, rc.bottom);
+        if w < 1 || h < 1 {
+            return None;
+        }
+        let mut at = [POINT::default()];
+        MapWindowPoints(Some(field), Some(panel), &mut at);
+        let dc = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        let mut px = None;
+        if let Ok(bmp) = CreateDIBSection(Some(dc), &pixels(w, h), DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(dc, bmp.into());
+            let n = (w * h) as usize;
+            let draw = |plate: u8, brush| {
+                PLATE.store(plate, Relaxed);
+                FillRect(dc, &rc, HBRUSH(GetStockObject(brush).0));
+                let parts = (PRF_CLIENT | PRF_ERASEBKGND) as isize;
+                SendMessageW(field, WM_PRINTCLIENT, Some(WPARAM(dc.0 as usize)), Some(LPARAM(parts)));
+                PLATE.store(0, Relaxed);
+                let _ = GdiFlush();
+                std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), n).to_vec()
+            };
+            let (black, white) = (draw(1, BLACK_BRUSH), draw(2, WHITE_BRUSH));
+            px = Some(black.iter().zip(&white).map(|(b, w)| over(*b, *w)).collect());
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp.into());
+        }
+        let _ = DeleteDC(dc);
+        px.map(|px| Shot { x: at[0].x, y: at[0].y, w, px })
+    }
+}
+
+/// The colour and opacity that look like `b` on black and `w` on white.
+fn over(b: [u8; 4], w: [u8; 4]) -> [u8; 4] {
+    let through = (0..3).map(|i| w[i].saturating_sub(b[i]) as u32).sum::<u32>() / 3;
+    let solid = 255 - through as u8;
+    [b[0].min(solid), b[1].min(solid), b[2].min(solid), solid]
+}
+
+/// Something was typed or clicked in a box: glass draws it again, with the caret showing.
+pub fn typed(app: &mut App) {
+    if app.pane.is_some() {
+        app.typed_at = std::time::Instant::now();
+        flyout::invalidate(app.panel);
+    }
+}
+
+/// The caret in the box being typed in, in the panel's pixels, at the moments it shows. Asks for the
+/// panel to be drawn again when that changes.
+pub fn caret(app: &App) -> Option<RECT> {
+    if !flyout::open(app) || !app.ui.fields_shown {
+        return None;
+    }
+    unsafe {
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        GetGUIThreadInfo(GetCurrentThreadId(), &mut info).ok()?;
+        field_index(app, info.hwndCaret).filter(|_| info.hwndCaret == info.hwndFocus)?;
+        let blink = GetCaretBlinkTime();
+        if blink != 0 && blink != u32::MAX {
+            let since = app.typed_at.elapsed().as_millis() as u32;
+            SetTimer(Some(app.panel), CARET_TIMER, blink - since % blink + 1, None);
+            if since / blink % 2 == 1 {
+                return None;
+            }
+        }
+        let mut at = [POINT { x: info.rcCaret.left, y: info.rcCaret.top }];
+        MapWindowPoints(Some(info.hwndCaret), Some(app.panel), &mut at);
+        let (w, h) = (info.rcCaret.right - info.rcCaret.left, info.rcCaret.bottom - info.rcCaret.top);
+        Some(RECT { left: at[0].x, top: at[0].y, right: at[0].x + w.max(1), bottom: at[0].y + h })
     }
 }
 

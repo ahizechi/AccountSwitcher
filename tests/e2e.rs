@@ -26,7 +26,12 @@ use accountswitcher::update::{self, Version};
 use desktop::{Child, Desktop};
 use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+    DIB_RGB_COLORS,
+};
 use windows::Win32::Security::Cryptography::*;
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
@@ -1951,6 +1956,185 @@ fn settings_are_saved() {
     assert!(violet & (STATE_CHECKED | STATE_SELECTED) != 0, "Violet isn't the chosen accent: {violet:#x}");
 }
 
+/// What a window shows, as BGRA pixels, and its width.
+struct Picture {
+    w: i32,
+    h: i32,
+    px: Vec<[u8; 4]>,
+}
+
+impl Picture {
+    fn at(&self, x: i32, y: i32) -> [u8; 4] {
+        self.px[(y * self.w + x) as usize]
+    }
+
+    /// How many pixels of `r` differ from `other`'s by enough to see.
+    fn changed(&self, other: &Picture, r: RECT) -> usize {
+        let seen = |x, y| (0..3).any(|i| self.at(x, y)[i].abs_diff(other.at(x, y)[i]) > 24);
+        (r.top..r.bottom).flat_map(|y| (r.left..r.right).map(move |x| (x, y))).filter(|&(x, y)| seen(x, y)).count()
+    }
+}
+
+impl Harness {
+    fn rect(&self, window: HWND) -> RECT {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(window, &mut r) }.unwrap();
+        r
+    }
+
+    /// The panel as it is on the screen.
+    fn picture(&self) -> Picture {
+        unsafe {
+            let r = self.rect(self.panel());
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let dc = CreateCompatibleDC(None);
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            let old = SelectObject(dc, bmp.into());
+            assert!(PrintWindow(self.panel(), dc, PRINT_WINDOW_FLAGS(2)).as_bool()); // PW_RENDERFULLCONTENT
+            let _ = GdiFlush();
+            let px = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), (w * h) as usize).to_vec();
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(dc);
+            Picture { w, h, px }
+        }
+    }
+
+    /// The panel's shadow, when it has one showing.
+    fn shadow(&self) -> Option<HWND> {
+        self.window(self.pid(), "AccountSwitcherShadow").filter(|s| unsafe { IsWindowVisible(*s) }.as_bool())
+    }
+
+    fn glass_on(&self) -> bool {
+        self.control("Glass").unwrap().3 & STATE_CHECKED != 0
+    }
+
+    /// Whether the panel is see-through: the red and blue stripes a test's glass is laid over tell in it.
+    fn see_through(&self) -> bool {
+        let p = self.picture();
+        let (mut red, mut blue) = (false, false);
+        for x in 0..p.w {
+            let [b, _, r, _] = p.at(x, p.h - 6);
+            red |= r > b.saturating_add(20);
+            blue |= b > r.saturating_add(20);
+        }
+        red && blue
+    }
+}
+
+#[test]
+fn glass_is_off_until_chosen_turns_on_and_off_at_once_and_is_remembered() {
+    let mut h = Harness::new("glass");
+    h.add_account("Daily", "sample-daily", "made-up-1");
+    h.launch(&["--settings"]);
+    assert!(!h.glass_on(), "glass was on without being chosen");
+    assert!(!h.see_through() && h.shadow().is_none());
+    let place = h.rect(h.panel());
+
+    // It keeps the keyboard: losing it is what closes the panel.
+    let active = |h: &Harness| unsafe {
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        GetGUIThreadInfo(GetWindowThreadProcessId(h.panel(), None), &mut info).unwrap();
+        info.hwndActive == h.panel()
+    };
+    assert!(active(&h));
+    h.press("Glass");
+    assert!(wait(5, || h.see_through()), "the panel didn't turn to glass");
+    assert!(active(&h), "the panel lost the keyboard");
+    assert!(h.glass_on() && h.setting("Glass").as_deref() == Some("1"));
+    assert_eq!(h.rect(h.panel()), place, "the panel moved");
+    let shadow = h.shadow().expect("no shadow around the glass");
+    let style = unsafe { GetWindowLongW(shadow, GWL_EXSTYLE) } as u32;
+    assert!(style & WS_EX_TRANSPARENT.0 != 0 && style & WS_EX_NOACTIVATE.0 != 0, "the shadow takes clicks or focus");
+    let around = h.rect(shadow);
+    assert!(around.left < place.left && around.right > place.right && around.bottom > place.bottom);
+
+    // Every view is glass, at its own height, with the shadow following.
+    for (press, view) in
+        [("Back from Settings", "AccountSwitcher"), ("Add account", "Add account"), ("Cancel", "AccountSwitcher")]
+    {
+        let from = h.view();
+        h.press(press);
+        assert!(wait(5, || h.view() != from), "still on {from:?} after {press:?}");
+        assert!(wait(5, || h.see_through()), "{view} isn't glass");
+        assert!(wait(5, || {
+            let (p, s) = (h.rect(h.panel()), h.rect(h.shadow().unwrap()));
+            p.top - s.top == s.bottom - p.bottom && p.left - s.left == s.right - p.right
+        }));
+    }
+
+    // Closing takes the shadow with it; opening again and a restart are still glass.
+    h.key(0x1B);
+    assert!(wait(5, || !h.panel_open()), "Escape didn't close it");
+    assert!(wait(5, || h.shadow().is_none()), "the shadow stayed behind");
+    assert!(h.open_by_tray());
+    assert!(wait(5, || h.see_through() && h.shadow().is_some()), "opened again without glass");
+    let pid = h.pid();
+    assert!(h.quit_copy(pid));
+    h.launch(&["--settings"]);
+    assert!(wait(5, || h.see_through()) && h.glass_on(), "glass was forgotten");
+
+    h.press("Glass");
+    assert!(wait(5, || !h.see_through() && h.shadow().is_none()), "it stayed glass");
+    assert!(active(&h), "the panel lost the keyboard");
+    assert_eq!(h.setting("Glass").as_deref(), Some("0"));
+}
+
+#[test]
+fn the_form_shows_what_is_typed_on_glass_and_never_the_password() {
+    let mut h = Harness::new("glassform");
+    h.set_dword("Glass", 1);
+    h.launch(&["--open"]);
+    h.press("Add account");
+    assert!(wait(5, || h.view().as_deref() == Some("Add account") && h.see_through()));
+    let shown = |i: i32| unsafe { IsWindowVisible(h.field(i)) }.as_bool();
+    assert!(wait(5, || (0..3).all(shown)));
+    let inside = |i: i32| {
+        let (p, f) = (h.rect(h.panel()), h.rect(h.field(i)));
+        RECT { left: f.left - p.left, top: f.top - p.top, right: f.right - p.left, bottom: f.bottom - p.top }
+    };
+    // A click reaches the box, and one beside the panel goes through its shadow.
+    let under = |x: i32, y: i32| unsafe { WindowFromPoint(POINT { x, y }) };
+    let (f, p) = (h.rect(h.field(1)), h.rect(h.panel()));
+    assert_eq!(under((f.left + f.right) / 2, (f.top + f.bottom) / 2), h.field(1));
+    assert_ne!(under(p.left - 3, (p.top + p.bottom) / 2), h.shadow().expect("no shadow around the glass"));
+    let empty = h.picture();
+    let post = |i: i32, text: &str| {
+        for c in text.encode_utf16() {
+            unsafe { PostMessageW(Some(h.field(i)), WM_CHAR, WPARAM(c as usize), LPARAM(1)).unwrap() };
+        }
+    };
+    for (i, text) in [(0, "Daily"), (1, "sample-daily"), (2, "made-up-1")] {
+        post(i, text);
+        assert!(wait(5, || h.picture().changed(&empty, inside(i)) > 40), "box {i} doesn't show what was typed");
+    }
+    // The same number of other characters looks the same: only bullets are drawn.
+    let bullets = h.picture();
+    h.type_into(2, "9876543ab");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(h.picture().changed(&bullets, inside(2)), 0, "the password shows");
+    // Selected text shows as selected.
+    let before = h.picture();
+    unsafe { SendMessageW(h.field(0), 0x00B1, Some(WPARAM(0)), Some(LPARAM(-1))) }; // EM_SETSEL: all of it
+    assert!(wait(5, || h.picture().changed(&before, inside(0)) > 100), "the selection doesn't show");
+    h.press("Save");
+    assert!(wait(5, || h.has("Sign in to Daily")), "status: {:?}", h.status());
+    let saved = h.store().password("Daily").expect("no password saved");
+    assert_eq!(String::from_utf16(saved.as_wide()).unwrap(), "9876543ab");
+}
+
 #[test]
 fn a_list_longer_than_the_screen_scrolls_to_every_account() {
     let mut h = Harness::new("longlist");
@@ -2643,16 +2827,16 @@ fn build_as(v: Version) -> Vec<u8> {
     exe
 }
 
-/// A release feed in `dir`: `v` as the latest release, with its files signed by `key`. `minimum`:
-/// the version its signed list says every older copy must update from (release.ps1 -Mandatory sets
-/// it to `v`).
-fn publish(dir: &Path, v: Version, exe: &[u8], key: &Key, minimum: Option<Version>) {
+/// A release feed in `dir`: `v` as the latest release, with its files signed by `key`. `for_older`:
+/// whether the list has the line release.ps1 writes for copies up to 0.3.0, which need it to update
+/// by themselves.
+fn publish(dir: &Path, v: Version, exe: &[u8], key: &Key, for_older: bool) {
     std::fs::create_dir_all(dir).unwrap();
     let name = update::exe_name(v);
     let hash = update::hex(&update::sha256(exe).unwrap());
     let mut sums = format!("{hash} *{name}\n");
-    if let Some(m) = minimum {
-        sums += &format!("{}{m}\n", update::MINIMUM_LINE);
+    if for_older {
+        sums += &format!("{} *minimum-version {v}\n", "0".repeat(64));
     }
     std::fs::write(dir.join(&name), exe).unwrap();
     std::fs::write(dir.join("SHA256SUMS.txt"), &sums).unwrap();
@@ -2686,7 +2870,7 @@ fn restarted(h: &mut Harness, exe: &Path, pid: u32) -> Option<u32> {
 }
 
 #[test]
-fn installs_a_mandatory_release_in_the_background_soon_after_it_is_published() {
+fn installs_any_newer_release_in_the_background_soon_after_it_is_published() {
     let mut h = Harness::new("update");
     let key = Key::new();
     let exe = installed(&mut h, &key);
@@ -2694,12 +2878,11 @@ fn installs_a_mandatory_release_in_the_background_soon_after_it_is_published() {
     let pid = child.pid;
     h.app = Some(child);
     assert!(wait(20, || h.window(pid, "AccountSwitcherPanel").is_some()));
-    // Nothing released yet; then a mandatory release appears while the app runs, with nobody
-    // touching it.
+    // Nothing released yet; then a release appears while the app runs, with nobody touching it.
     std::thread::sleep(Duration::from_secs(2));
     let new = next(Version::current());
     let build = build_as(new);
-    publish(&h.root.join("feed"), new, &build, &key, Some(new));
+    publish(&h.root.join("feed"), new, &build, &key, false);
     assert!(h.app.as_ref().unwrap().wait(Duration::from_secs(30)), "the old copy didn't make way");
     let restarted = restarted(&mut h, &exe, pid).expect("the updated copy didn't start");
     assert_eq!(update::file_version(&exe), Some(new));
@@ -2717,7 +2900,7 @@ fn an_update_that_cant_restart_the_app_says_so_when_the_panel_opens() {
     let key = Key::new();
     let exe = installed(&mut h, &key);
     let new = next(Version::current());
-    publish(&h.root.join("feed"), new, &build_as(new), &key, Some(new));
+    publish(&h.root.join("feed"), new, &build_as(new), &key, true);
     let child = h.spawn(&exe, &["--open"]);
     h.app = Some(child);
     assert!(wait(20, || h.panel_open()));
@@ -2743,7 +2926,7 @@ fn waits_until_the_panel_is_closed_to_restart_into_an_update() {
     let key = Key::new();
     let exe = installed(&mut h, &key);
     let new = next(Version::current());
-    publish(&h.root.join("feed"), new, &build_as(new), &key, Some(new));
+    publish(&h.root.join("feed"), new, &build_as(new), &key, true);
     let child = h.spawn(&exe, &["--open"]);
     let pid = child.pid;
     h.app = Some(child);
@@ -2752,6 +2935,10 @@ fn waits_until_the_panel_is_closed_to_restart_into_an_update() {
     assert!(wait(20, || update::file_version(&exe) == Some(new)), "the update wasn't installed");
     std::thread::sleep(Duration::from_secs(3));
     assert!(!h.app.as_ref().unwrap().wait(Duration::ZERO), "it restarted while the panel was open");
+    // Opening it again meanwhile only shows the copy in use, without waiting for its files.
+    let again = h.spawn(&exe, &["--open"]);
+    assert!(again.wait(Duration::from_secs(3)), "opening it again waited for the copy in use");
+    assert!(h.panel_open() && !h.app.as_ref().unwrap().wait(Duration::ZERO));
     h.key(0x1B); // Escape closes the panel
     assert!(h.app.as_ref().unwrap().wait(Duration::from_secs(20)), "it didn't restart once the panel closed");
     let restarted = restarted(&mut h, &exe, pid).expect("the updated copy didn't start");
@@ -2773,9 +2960,9 @@ fn an_update_waits_for_the_rank_read_after_a_switch() {
     assert!(wait(20, || h.panel_open()));
     h.press("Sign in to Daily");
     assert!(wait(60, || h.record("signin.txt").lines().count() == 1), "nothing was submitted");
-    // A mandatory release arrives while the app waits for the player to finish signing in.
+    // A release arrives while the app waits for the player to finish signing in.
     let new = next(Version::current());
-    publish(&h.root.join("feed"), new, &build_as(new), &key, Some(new));
+    publish(&h.root.join("feed"), new, &build_as(new), &key, true);
     assert!(wait(20, || update::file_version(&exe) == Some(new)), "the update wasn't installed");
     std::thread::sleep(Duration::from_secs(4));
     assert!(!h.app.as_ref().unwrap().wait(Duration::ZERO), "it restarted while a rank was being read");
@@ -2801,8 +2988,10 @@ fn an_update_asked_for_during_a_switch_waits_for_it_to_finish() {
     riot.state.lock().unwrap().hold_sign_in = true;
     // The client takes a while to open, so the version is clicked while the switch is running.
     h.set_env("FAKERIOT_MODE", "slow");
+    // No background check comes first: the click alone installs the update.
+    h.set_env("ACCOUNTSWITCHER_UPDATE_CHECK_MS", "600000");
     let new = next(Version::current());
-    publish(&h.root.join("feed"), new, &build_as(new), &key, Some(Version::current()));
+    publish(&h.root.join("feed"), new, &build_as(new), &key, true);
     let child = h.spawn(&exe, &["--open"]);
     let pid = child.pid;
     h.app = Some(child);
@@ -2816,6 +3005,7 @@ fn an_update_asked_for_during_a_switch_waits_for_it_to_finish() {
     assert!(wait(5, || h.view().as_deref() == Some("Settings")), "{:?}", h.view());
     let check = format!("Version {}. Check for updates", Version::current());
     assert!(wait(10, || h.has(&check)), "{:?}", h.names());
+    assert_eq!(update::file_version(&exe), Some(Version::current()), "it was installed before the click");
     h.press(&check);
     assert!(wait(20, || update::file_version(&exe) == Some(new)), "the update wasn't installed");
     // It neither quits the switch halfway nor the rank read that follows it.
@@ -2843,40 +3033,12 @@ fn an_update_asked_for_during_a_switch_waits_for_it_to_finish() {
 }
 
 #[test]
-fn a_release_that_isnt_mandatory_is_installed_only_when_asked() {
-    let mut h = Harness::new("optional");
-    let key = Key::new();
-    let exe = installed(&mut h, &key);
-    // The newest mandatory version is the one already running, as when release.ps1 carries the
-    // previous minimum over to a release made without -Mandatory.
-    let new = next(Version::current());
-    publish(&h.root.join("feed"), new, &build_as(new), &key, Some(Version::current()));
-    let before = std::fs::read(&exe).unwrap();
-    let child = h.spawn(&exe, &["--settings"]);
-    let pid = child.pid;
-    h.app = Some(child);
-    assert!(wait(20, || h.panel_open()));
-    std::thread::sleep(Duration::from_secs(4));
-    assert_eq!(std::fs::read(&exe).unwrap(), before, "a release that isn't mandatory installed itself");
-    assert!(!h.app.as_ref().unwrap().wait(Duration::ZERO), "the app restarted");
-    // Clicking the version installs it.
-    let check = format!("Version {}. Check for updates", Version::current());
-    assert!(wait(10, || h.has(&check)), "{:?}", h.names());
-    h.press(&check);
-    assert!(h.app.as_ref().unwrap().wait(Duration::from_secs(30)), "asking didn't install it");
-    let restarted = restarted(&mut h, &exe, pid).expect("the updated copy didn't start");
-    assert_eq!(update::file_version(&exe), Some(new));
-    assert!(h.quit_copy(restarted));
-}
-
-#[test]
 fn refuses_an_update_signed_by_another_key() {
     let mut h = Harness::new("badsig");
     let key = Key::new();
     let exe = installed(&mut h, &key);
-    // Even one that says it is mandatory.
     let new = next(Version::current());
-    publish(&h.root.join("feed"), new, &build_as(new), &Key::new(), Some(new));
+    publish(&h.root.join("feed"), new, &build_as(new), &Key::new(), true);
     let before = std::fs::read(&exe).unwrap();
     let child = h.spawn(&exe, &["--settings"]);
     h.app = Some(child);
@@ -2897,7 +3059,7 @@ fn says_when_it_is_up_to_date() {
     let mut h = Harness::new("current");
     let key = Key::new();
     let exe = installed(&mut h, &key);
-    publish(&h.root.join("feed"), Version::current(), &std::fs::read(APP).unwrap(), &key, None);
+    publish(&h.root.join("feed"), Version::current(), &std::fs::read(APP).unwrap(), &key, true);
     let child = h.spawn(&exe, &["--settings"]);
     h.app = Some(child);
     assert!(wait(20, || h.panel_open()));

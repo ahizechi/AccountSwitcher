@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use windows::core::{w, Interface, HSTRING};
-use windows::Win32::Foundation::{HANDLE, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -12,8 +12,12 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HCURSOR, HICON, ICONINFO};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconIndirect, UpdateLayeredWindow, HCURSOR, HICON, ICONINFO, ULW_ALPHA,
+};
 use windows_numerics::Vector2;
+
+use crate::glass::Glass;
 
 static GEIST: &[u8] = include_bytes!("../assets/Geist-Variable.woff2");
 
@@ -125,6 +129,16 @@ pub struct Theme {
     pub bad_text: Rgb,
     /// The dot beside the account last signed in to.
     pub live: Rgb,
+    /// Drawn on glass, where lines and highlights are see-through. How solid they are (1 off glass):
+    pub glass: bool,
+    /// a row or menu item under the pointer,
+    pub wash: f32,
+    /// a rule or an outline,
+    pub hair: f32,
+    /// and a text box's inside.
+    pub well: f32,
+    /// The corners of rows and buttons.
+    pub round: f32,
 }
 
 impl Theme {
@@ -173,6 +187,11 @@ impl Theme {
                 bad: Rgb(0xFF8A80),
                 bad_text: Rgb(0xF4B4AE),
                 live: Rgb(0x4ADE80),
+                glass: false,
+                wash: 1.0,
+                hair: 1.0,
+                well: 1.0,
+                round: 8.0,
             }
         } else {
             Theme {
@@ -196,8 +215,50 @@ impl Theme {
                 bad: Rgb(0xC42B1C),
                 bad_text: Rgb(0x9F2316),
                 live: Rgb(0x16A34A),
+                glass: false,
+                wash: 1.0,
+                hair: 1.0,
+                well: 1.0,
+                round: 8.0,
             }
         }
+    }
+
+    /// The same colours for drawing on glass: small text nearer full strength, as what is behind
+    /// shows through, and lines and highlights as thin veils of the text's colour.
+    pub fn on_glass(&self) -> Theme {
+        let ink = self.muted.mix(self.text, 0.5);
+        Theme {
+            muted: ink,
+            faint: ink,
+            edge: self.text,
+            line: self.text,
+            hover: self.text,
+            menu_hover: self.text,
+            field: if self.dark { self.text } else { Rgb(0xFFFFFF) },
+            field_line: self.text,
+            box_off: ink,
+            // These are only as strong as they need to be on the theme's own background.
+            accent_text: self.accent_text.mix(self.text, if self.dark { 0.65 } else { 0.5 }),
+            bad_text: self.bad_text.mix(self.text, 0.3),
+            glass: true,
+            wash: 0.09,
+            hair: 0.14,
+            well: if self.dark { 0.07 } else { 0.45 },
+            round: 16.0,
+            ..*self
+        }
+    }
+
+    /// How solid an outline is on its way (`k`, 0 to 1) from a quiet one to a coloured one.
+    pub fn hair_to(&self, k: f32) -> f32 {
+        self.hair + (1.0 - self.hair) * k
+    }
+
+    /// The glass itself, in this theme's shade.
+    pub fn sheet(&self, radius: f32, frosted: bool) -> Glass {
+        let tint = if self.dark { Rgb(0x0C0C0E) } else { self.bg.mix(Rgb(0xFFFFFF), 0.6) };
+        Glass { dark: self.dark, radius, tint, frosted }
     }
 }
 
@@ -522,20 +583,8 @@ impl Gfx {
     ) -> Option<HICON> {
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: size,
-                    biHeight: -size,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
             let mut bits = std::ptr::null_mut();
-            let bmp = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            let bmp = CreateDIBSection(Some(dc), &pixels(size, size), DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
             let old = SelectObject(dc, bmp.into());
             // Software: a hardware target would load the GPU driver (tens of MB, many threads).
             let props = D2D1_RENDER_TARGET_PROPERTIES {
@@ -719,6 +768,115 @@ fn cycle_glyph(d2d: &ID2D1Factory, x: f32, y: f32, k: f32) -> Option<(ID2D1PathG
 }
 
 /// Small drawing context passed around while painting one frame.
+/// Text keeps to its box, and emoji in an account's name show in colour, as elsewhere in Windows.
+const TEXT_OPTIONS: D2D1_DRAW_TEXT_OPTIONS =
+    D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP.0 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0);
+
+/// A picture drawn in memory and shown in a window with every pixel's own opacity: what a window's
+/// soft corners and shadow need. An ordinary window can't have them.
+pub struct Surface {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut [u8; 4],
+    pub rt: ID2D1DCRenderTarget,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+impl Surface {
+    pub fn new(g: &Gfx, w: i32, h: i32) -> Option<Surface> {
+        unsafe {
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
+            let rt = g.d2d.CreateDCRenderTarget(&props).ok()?;
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let dc = CreateCompatibleDC(None);
+            let mut bits = std::ptr::null_mut();
+            let Ok(bmp) = CreateDIBSection(Some(dc), &pixels(w, h), DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(dc);
+                return None;
+            };
+            let old = SelectObject(dc, bmp.into());
+            Some(Surface { dc, bmp, old, bits: bits.cast(), rt, w, h })
+        }
+    }
+
+    /// Readies `rt` for BeginDraw, on the top `h` rows.
+    pub fn begin(&self, h: i32) -> bool {
+        let rc = RECT { left: 0, top: 0, right: self.w, bottom: h.clamp(1, self.h) };
+        unsafe { self.rt.BindDC(self.dc, &rc) }.is_ok()
+    }
+
+    /// Changes its pixels: rows of `w`, blue, green, red and opacity, already multiplied by it.
+    pub fn edit(&self, f: impl FnOnce(&mut [[u8; 4]])) {
+        // The bitmap holds w x h pixels, and this thread alone draws on it, not in the middle of `f`.
+        unsafe {
+            let _ = GdiFlush();
+            f(std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize));
+        }
+    }
+
+    /// Shows its top `h` rows in `hwnd`, which moves and sizes to them at the same moment, `alpha` solid.
+    pub fn show(&self, hwnd: HWND, at: POINT, h: i32, alpha: u8) {
+        let size = SIZE { cx: self.w, cy: h.clamp(1, self.h) };
+        let src = POINT::default();
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                None,
+                Some(&at),
+                Some(&size),
+                Some(self.dc),
+                Some(&src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+    }
+}
+
+/// A w x h picture, top row first, as BGRA bytes.
+pub fn pixels(w: i32, h: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 pub struct Paint<'a> {
     pub rt: &'a ID2D1RenderTarget,
     pub g: &'a Gfx,
@@ -752,6 +910,33 @@ impl<'a> Paint<'a> {
             layerOptions: D2D1_LAYER_OPTIONS_NONE,
         };
         unsafe { self.rt.PushLayer(&params, None) };
+    }
+
+    /// Draws `px` (rows of `w` pixels, multiplied by their opacity) with its corner at a point in
+    /// pixels from the window's own.
+    pub fn picture(&self, x: i32, y: i32, w: i32, px: &[[u8; 4]]) {
+        let h = px.len() as i32 / w.max(1);
+        if w < 1 || h < 1 {
+            return;
+        }
+        unsafe {
+            let (mut dpi, mut dy) = (96.0, 96.0);
+            self.rt.GetDpi(&mut dpi, &mut dy);
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: dpi,
+                dpiY: dpi,
+            };
+            let area = D2D_SIZE_U { width: w as u32, height: h as u32 };
+            let k = 96.0 / dpi;
+            let to = rect(x as f32 * k, y as f32 * k, w as f32 * k, h as f32 * k);
+            if let Ok(bmp) = self.rt.CreateBitmap(area, Some(px.as_ptr() as *const _), w as u32 * 4, &props) {
+                self.rt.DrawBitmap(&bmp, Some(&to), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
+            }
+        }
     }
 
     pub fn pop_opacity(&self) {
@@ -811,9 +996,10 @@ impl<'a> Paint<'a> {
         }
     }
 
-    pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, c: Rgb, width: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, c: Rgb, a: f32, width: f32) {
         unsafe {
-            self.rt.DrawLine(Vector2 { X: x1, Y: y1 }, Vector2 { X: x2, Y: y2 }, self.color(c, 1.0), width, None);
+            self.rt.DrawLine(Vector2 { X: x1, Y: y1 }, Vector2 { X: x2, Y: y2 }, self.color(c, a), width, None);
         }
     }
 
@@ -870,12 +1056,7 @@ impl<'a> Paint<'a> {
             } else {
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR
             });
-            self.rt.DrawTextLayout(
-                Vector2 { X: r.left, Y: r.top },
-                &layout,
-                self.color(c, 1.0),
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            );
+            self.rt.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &layout, self.color(c, 1.0), TEXT_OPTIONS);
         }
     }
 }
@@ -900,12 +1081,7 @@ impl Paint<'_> {
                 Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
             let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            self.rt.DrawTextLayout(
-                Vector2 { X: r.left, Y: r.top },
-                &layout,
-                self.color(c, 1.0),
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            );
+            self.rt.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &layout, self.color(c, 1.0), TEXT_OPTIONS);
         }
     }
 }

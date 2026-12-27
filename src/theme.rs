@@ -55,6 +55,12 @@ pub fn read_system() -> (bool, Rgb) {
     (light, accent)
 }
 
+/// Windows' "Transparency effects" setting.
+pub fn transparency_on() -> bool {
+    let personalize = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    prefs::get_dword_at(personalize, "EnableTransparency").unwrap_or(1) != 0
+}
+
 /// The Settings choices saved in the registry.
 pub fn load_choices(ui: &mut Ui) {
     let pick = |name: &str, options: &[&str]| {
@@ -81,14 +87,15 @@ pub fn theme_for(ui: &Ui, taskbar_light: bool) -> Theme {
     Theme::new(dark, accent)
 }
 
-/// Rounded corners, dark or light window frame, and a border in the panel's line colour.
-pub fn apply_dwm(hwnd: HWND, t: &Theme) {
+/// Rounded corners, dark or light window frame, and a border in the panel's line colour. Glass draws
+/// its own edge.
+pub fn apply_dwm(hwnd: HWND, t: &Theme, glass: bool) {
     unsafe {
-        let corner: u32 = 2; // DWMWCP_ROUND
+        let corner: u32 = if glass { 1 } else { 2 }; // DWMWCP_DONOTROUND, DWMWCP_ROUND
         let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &corner as *const _ as _, 4);
         let dark: u32 = t.dark as u32;
         let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(20), &dark as *const _ as _, 4);
-        let border = colorref(t.edge).0;
+        let border = if glass { 0xFFFF_FFFE } else { colorref(t.edge).0 }; // DWMWA_COLOR_NONE
         let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(34), &border as *const _ as _, 4);
     }
 }
@@ -101,7 +108,7 @@ pub fn apply(app: &mut App) {
     app.taskbar_light = light;
     app.ui.system_accent = accent;
     app.theme = theme_for(&app.ui, light);
-    apply_dwm(app.panel, &app.theme);
+    apply_dwm(app.panel, &app.theme, app.pane.is_some());
     app.field_colours = FieldColours::new(&app.theme);
     if taskbar_changed {
         tray::set_glyph(app);

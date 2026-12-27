@@ -7,6 +7,7 @@ use accountswitcher::rank::{Badge, Ladder, Rank};
 use accountswitcher::riot::LAUNCH_TARGETS;
 
 use crate::gfx::{rect, Align, Font, Gfx, Paint, Rgb, Theme};
+use crate::glass;
 
 pub const WIDTH: f32 = 300.0;
 /// Height of a text box in the add/edit form.
@@ -34,6 +35,10 @@ const CHEVRON_X: f32 = WIDTH - EDGE - 3.5;
 const SET_ROW_H: f32 = 40.0;
 /// An item of a menu.
 const MENU_ITEM_H: f32 = 32.0;
+/// A glass panel's corners.
+pub const SHEET_ROUND: f32 = 26.0;
+/// A glass menu's corners: rounder than an ordinary one's, as its edge is thicker.
+const MENU_ROUND: f32 = 16.0;
 /// A game tag in the form.
 const TAG_H: f32 = 30.0;
 /// The line that stands in for the list when no account is tagged for the chosen game.
@@ -69,6 +74,8 @@ pub enum Act {
     Appearance(usize),
     /// An index of `ACCENTS`.
     Accent(usize),
+    /// Make the panel out of glass.
+    Glass,
     Ask,
     /// Show the Riot usernames in the account list.
     Usernames,
@@ -127,6 +134,7 @@ impl Act {
             Act::LaunchMenu => 15,
             Act::ThemeMenu => 16,
             Act::Stop => 17,
+            Act::Glass => 18,
         }
     }
 }
@@ -448,6 +456,10 @@ pub struct Ui {
     pub appearance: usize,
     /// An index of `ACCENTS`.
     pub accent: usize,
+    /// The panel is to be glass.
+    pub glass: bool,
+    /// Windows' transparency effects are off: the glass only hints at what is behind.
+    pub frosted: bool,
     /// Windows' accent colour, shown on the "System" swatch.
     pub system_accent: Rgb,
     pub updates: Updates,
@@ -556,6 +568,8 @@ impl Ui {
             startup: false,
             appearance: 0,
             accent: 0,
+            glass: false,
+            frosted: false,
             system_accent: Rgb(0x0078D4),
             updates: Updates::Off,
             error: None,
@@ -716,6 +730,21 @@ impl Ui {
         }
     }
 
+    /// Draws the view as far down as it is scrolled, and the scroll bar when it doesn't all fit.
+    pub fn draw(&mut self, g: &Gfx, p: &Paint, t: &Theme, now: i64) {
+        unsafe { p.rt.SetTransform(&windows_numerics::Matrix3x2::translation(0.0, -self.scroll)) };
+        self.render(g, Some(p), t, now);
+        let overflow = self.content_height - self.viewport;
+        if overflow > 0.5 {
+            let height = (self.viewport * self.viewport / self.content_height).max(16.0);
+            // Clear of a glass panel's rounded corners.
+            let ends = if t.glass { SHEET_ROUND * 0.6 } else { 0.0 };
+            let room = self.viewport - 2.0 * ends - height;
+            let top = self.scroll + ends + room.max(0.0) * self.scroll / overflow;
+            p.fill(rect(WIDTH - 5.0, top, 3.0, height), 1.5, t.muted, 0.8);
+        }
+    }
+
     /// Lays out and (when `p` is given) draws the current view. Returns the content height, which is
     /// the same with or without a painter: text is always measured with DirectWrite.
     pub fn render(&mut self, g: &Gfx, p: Option<&Paint>, t: &Theme, now: i64) -> f32 {
@@ -747,6 +776,9 @@ impl Ui {
                 p.rt.GetTransform(&mut m);
                 p.rt.SetTransform(&(windows_numerics::Matrix3x2::translation(shift, 0.0) * m));
             }
+            if t.glass {
+                p.push_opacity(page);
+            }
             saved = Some(m);
         }
         let mut c = Cv {
@@ -760,6 +792,8 @@ impl Ui {
             motion: &mut motion,
             now,
             fields_shown: self.fields_shown,
+            frosted: self.frosted,
+            page_fading: page < 1.0,
         };
         let h = match &self.view {
             View::Main => main_view(&mut c, self),
@@ -795,10 +829,15 @@ impl Ui {
                 }
             }
             if let Some(m) = saved {
+                if t.glass {
+                    p.pop_opacity();
+                }
                 unsafe { p.rt.SetTransform(&m) };
-                // The new view fades in: the background laid over it, thinning out.
-                let cover = h.max(self.viewport.min(4000.0)) + 40.0;
-                p.fill(rect(-20.0, -20.0, WIDTH + 40.0, cover), 0.0, t.bg, 1.0 - page);
+                // The new view fades in: off glass, by the background laid over it, thinning out.
+                if !t.glass {
+                    let cover = h.max(self.viewport.min(4000.0)) + 40.0;
+                    p.fill(rect(-20.0, -20.0, WIDTH + 40.0, cover), 0.0, t.bg, 1.0 - page);
+                }
             }
         }
         h
@@ -821,6 +860,7 @@ pub enum Anim {
     Deceive = 13,
     /// A menu fading and rising in as it opens.
     Menu = 14,
+    Glass = 16,
     /// Focus ring of text box n: this plus n.
     Focus = 20,
     /// The form's tag n turning on or off: this plus n.
@@ -855,6 +895,7 @@ const K_TOOLS: u32 = Anim::Tools as u32;
 const K_ASK: u32 = Anim::Ask as u32;
 const K_USERNAMES: u32 = Anim::Usernames as u32;
 const K_STARTUP: u32 = Anim::Startup as u32;
+const K_GLASS: u32 = Anim::Glass as u32;
 const K_DECEIVE: u32 = Anim::Deceive as u32;
 
 /// Shown while a chosen Deceive is checked with GitHub.
@@ -906,6 +947,9 @@ struct Cv<'a, 'b> {
     motion: &'a mut Motion,
     now: i64,
     fields_shown: bool,
+    /// Windows' transparency effects are off, which makes glass frosted.
+    frosted: bool,
+    page_fading: bool,
 }
 
 fn center(r: D2D_RECT_F) -> (f32, f32) {
@@ -983,7 +1027,7 @@ impl Cv<'_, '_> {
     /// A rule across the content, inset like the rows' text; returns the space it takes.
     fn rule(&self, y: f32) -> f32 {
         if let Some(p) = self.p {
-            p.line(EDGE, y + 6.5, WIDTH - EDGE, y + 6.5, self.t.line, 1.0);
+            p.line(EDGE, y + 6.5, WIDTH - EDGE, y + 6.5, self.t.line, self.t.hair, 1.0);
         }
         13.0
     }
@@ -1057,7 +1101,7 @@ impl Cv<'_, '_> {
     /// its controls sit on the panel itself.
     fn footer_band(&self, y: f32) -> f32 {
         if let Some(p) = self.p {
-            p.line(EDGE, y + 0.5, WIDTH - EDGE, y + 0.5, self.t.line, 1.0);
+            p.line(EDGE, y + 0.5, WIDTH - EDGE, y + 0.5, self.t.line, self.t.hair, 1.0);
         }
         FOOT_H
     }
@@ -1083,7 +1127,7 @@ impl Cv<'_, '_> {
         let lit = self.fade(K_ROW_HOT + i as u32, signing_in || (!busy && hot), HOVER_S);
         let under = if lifted { t.menu } else { t.bg.mix(t.hover, lit) };
         if !lifted {
-            self.fill(row, 8.0, t.hover, lit);
+            self.fill(row, t.round, t.hover, lit * t.wash);
         }
         let edit = rect(LIST_X + LIST_W - 6.0 - 44.0, mid - 14.0, 24.0, 28.0);
         let grip = rect(edit.right, mid - 14.0, 20.0, 28.0);
@@ -1136,7 +1180,7 @@ impl Cv<'_, '_> {
             .join(", ");
         self.control(
             row,
-            8.0,
+            t.round,
             switch,
             || format!("Sign in to {name}"),
             ControlKind::Button,
@@ -1145,7 +1189,13 @@ impl Cv<'_, '_> {
         );
         // The account being signed in can't be changed under the switch; the others can.
         let on_edit = self.hover_t(edit_act);
-        let ink = under.mix(t.muted.mix(t.text, on_edit), tools);
+        // Off glass they fade by colour, being on one; on glass there is none to fade from.
+        let ghost = self.p.filter(|_| t.glass && tools > 0.0 && tools < 1.0);
+        let shown = if t.glass { 1.0 } else { tools };
+        let ink = under.mix(t.muted.mix(t.text, on_edit), shown);
+        if let Some(p) = ghost {
+            p.push_opacity(tools);
+        }
         if tools > 0.0 {
             let pencil = [(11.0, 2.5), (13.5, 5.0), (6.0, 12.5), (2.75, 13.25), (3.5, 10.0), (11.0, 2.5)];
             let (cx, cy) = center(edit);
@@ -1156,12 +1206,15 @@ impl Cv<'_, '_> {
         let on_grip = self.hover_t(grip_act);
         let held = self.pressed == Some(grip_act);
         let grip_ink = if held { t.text } else { t.muted.mix(t.text, on_grip) };
-        let ink = under.mix(grip_ink, tools * if busy { 0.4 } else { 1.0 });
+        let ink = under.mix(grip_ink, shown * if busy && !t.glass { 0.4 } else { 1.0 });
         if tools > 0.0 {
             let (gx, gy) = center(grip);
             for (dx, dy) in [(-2.0, -4.0), (2.0, -4.0), (-2.0, 0.0), (2.0, 0.0), (-2.0, 4.0), (2.0, 4.0)] {
-                self.dot(gx + dx, gy + dy, 1.0, ink, 1.0);
+                self.dot(gx + dx, gy + dy, 1.0, ink, if busy && t.glass { 0.4 } else { 1.0 });
             }
+        }
+        if let Some(p) = ghost {
+            p.pop_opacity();
         }
         self.control(grip, 6.0, grip_act, || format!("Move {name}"), ControlKind::Button, !busy, None);
         // While it signs in, the row's end offers a way out: plain text, red under the pointer.
@@ -1194,11 +1247,12 @@ impl Cv<'_, '_> {
         let r = rect(x, y, tw + 24.0, TAG_H);
         let k = self.hover_t(Act::Tag(i));
         let lit = self.fade(K_TAG + i as u32, on, MOTION_S);
-        self.fill(r, 8.0, t.field, 1.0);
-        self.outline(r, 8.0, t.field_line.mix(t.box_off, 0.45 * k).mix(t.accent_box, lit), 1.0);
+        self.fill(r, t.round, t.field, t.well);
+        let line = t.field_line.mix(t.box_off, 0.45 * k).mix(t.accent_box, lit);
+        self.outline(r, t.round, line, t.hair_to((0.3 * k).max(lit)));
         let ink = t.muted.mix(t.text, k.max(lit));
         self.line(&label, Font::Label, r, ink, Align::Center);
-        self.control(r, 8.0, Act::Tag(i), || game.to_string(), ControlKind::Toggle(on), true, None);
+        self.control(r, t.round, Act::Tag(i), || game.to_string(), ControlKind::Toggle(on), true, None);
         r.right
     }
 
@@ -1208,12 +1262,12 @@ impl Cv<'_, '_> {
         let h = 36.0;
         let row = rect(LIST_X, y, LIST_W, h);
         let k = self.hover_t(Act::Add);
-        self.fill(row, 8.0, t.hover, k);
+        self.fill(row, t.round, t.hover, k * t.wash);
         let ink = t.muted.mix(t.text, k);
         self.icon(LEAD_X, y + h / 2.0, 13.0, &[(8.0, 3.0), (8.0, 13.0)], ink);
         self.icon(LEAD_X, y + h / 2.0, 13.0, &[(3.0, 8.0), (13.0, 8.0)], ink);
         self.line("Add account", Font::Body, rect(TEXT_X, y, LIST_W - TEXT_X, h), ink, Align::Left);
-        self.control(row, 8.0, Act::Add, || "Add account".into(), ControlKind::Button, true, None);
+        self.control(row, t.round, Act::Add, || "Add account".into(), ControlKind::Button, true, None);
         h
     }
 
@@ -1239,7 +1293,7 @@ impl Cv<'_, '_> {
             let tw = self.measure(value, Font::Body, 200.0).0.ceil();
             let w = 8.0 + tw + 4.0 + 12.0 + 6.0;
             let r = rect(right - w, top, w, h);
-            self.fill(r, 8.0, t.hover, k);
+            self.fill(r, t.round, t.hover, k * t.wash);
             self.line(value, Font::Body, rect(r.left + 8.0, top, tw + 4.0, h), soft(&t).mix(t.text, k), Align::Left);
             self.icon(
                 r.right - 6.0 - 6.0,
@@ -1254,13 +1308,13 @@ impl Cv<'_, '_> {
             let vw = self.measure(value, Font::Body, 200.0).0.ceil();
             let text = rect(right - 14.0 - vw - 2.0, top, vw + 2.0, h);
             let r = rect(text.left - 8.0, top, right + 6.0 - text.left + 8.0, h);
-            self.fill(r, 8.0, t.hover, k);
+            self.fill(r, t.round, t.hover, k * t.wash);
             let ink = t.muted.mix(t.text, k);
             self.line(value, Font::Body, text, ink, Align::Right);
             self.icon(CHEVRON_X, top + h / 2.0, 14.0, &[(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)], ink);
             r
         };
-        self.control(r, 8.0, act, || name.into(), ControlKind::Menu(open), true, Some(value));
+        self.control(r, t.round, act, || name.into(), ControlKind::Menu(open), true, Some(value));
         r
     }
 
@@ -1273,32 +1327,49 @@ impl Cv<'_, '_> {
         // items are hit-tested where they come to rest.
         let y = if self.p.is_some() && self.motion.enabled { y + from * (1.0 - k) } else { y };
         let fading = self.p.filter(|_| k < 1.0);
+        let r = rect(x, y, w, menu_height(items.len()));
+        let glass = self.glass(r, MENU_ROUND, k);
         if let Some(p) = fading {
             p.push_opacity(k);
         }
-        self.menu_items(x, y, w, items);
+        self.menu_items(r, glass, items);
         if let Some(p) = fading {
             p.pop_opacity();
         }
     }
 
-    fn menu_items(&mut self, x: f32, y: f32, w: f32, items: &[(&str, String, Act, bool)]) {
+    /// Makes what floats over the panel out of the panel's own glass, `k` of the way in. False off
+    /// glass, or where it can't be: then it is an ordinary surface.
+    fn glass(&self, r: D2D_RECT_F, radius: f32, k: f32) -> bool {
+        match self.p {
+            Some(p) if self.t.glass && !self.page_fading => {
+                glass::draw(p, r, &self.t.sheet(radius, self.frosted), k).is_ok()
+            }
+            _ => false,
+        }
+    }
+
+    /// A menu's surface (unless it is glass, already there) and what is on it.
+    fn menu_items(&mut self, r: D2D_RECT_F, glass: bool, items: &[(&str, String, Act, bool)]) {
         let t = *self.t;
-        let r = rect(x, y, w, menu_height(items.len()));
-        self.float_shadow(r, 10.0, 12.0);
-        self.fill(r, 10.0, t.menu, 1.0);
-        self.outline(r, 10.0, t.edge, 1.0);
+        let (x, y, w) = (r.left, r.top, r.right - r.left);
+        if !glass {
+            self.float_shadow(r, 10.0, 12.0);
+            self.fill(r, 10.0, t.menu, 1.0);
+            self.outline(r, 10.0, t.edge, t.hair);
+        }
+        let round = if t.glass { MENU_ROUND - 5.0 } else { 6.0 };
         let mut iy = y + 5.0;
         for (label, name, act, on) in items {
             let item = rect(x + 5.0, iy, w - 10.0, MENU_ITEM_H);
             let k = self.hover_t(*act);
-            self.fill(item, 6.0, t.menu_hover, k);
+            self.fill(item, round, t.menu_hover, k * t.wash);
             self.line(label, Font::Small, rect(item.left + 10.0, iy, w - 50.0, MENU_ITEM_H), t.text, Align::Left);
             if *on {
                 let tick = [(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)];
                 self.icon(item.right - 8.0 - 7.0, iy + MENU_ITEM_H / 2.0, 14.0, &tick, t.accent_text);
             }
-            self.control(item, 6.0, *act, || name.clone(), ControlKind::Choice(*on), true, None);
+            self.control(item, round, *act, || name.clone(), ControlKind::Choice(*on), true, None);
             iy += MENU_ITEM_H;
         }
     }
@@ -1312,11 +1383,11 @@ impl Cv<'_, '_> {
         let lw = self.measure("Deceive", Font::Body, 200.0).0.ceil();
         let deceive = rect(LIST_X, top, 8.0 + 16.0 + 10.0 + lw + 8.0, FOOT_BTN_H);
         let k = self.hover_t(Act::Deceive);
-        self.fill(deceive, 8.0, t.hover, k);
+        self.fill(deceive, t.round, t.hover, k * t.wash);
         self.check_box(LEAD_X, top + FOOT_BTN_H / 2.0, K_DECEIVE, ui.deceive, k);
         let ink = if ui.deceive { t.text } else { soft(&t).mix(t.text, k) };
         self.line("Deceive", Font::Body, rect(TEXT_X, top, lw + 4.0, FOOT_BTN_H), ink, Align::Left);
-        self.control(deceive, 8.0, Act::Deceive, || "Deceive".into(), ControlKind::Toggle(ui.deceive), true, None);
+        self.control(deceive, t.round, Act::Deceive, || "Deceive".into(), ControlKind::Toggle(ui.deceive), true, None);
 
         let settings = rect(WIDTH - 6.0 - FOOT_BTN_H, top, FOOT_BTN_H, FOOT_BTN_H);
         let open = ui.menu == Some(Menu::Launch);
@@ -1332,9 +1403,9 @@ impl Cv<'_, '_> {
             true,
         );
         let k = self.hover_t(Act::Settings);
-        self.fill(settings, 8.0, t.hover, k);
+        self.fill(settings, t.round, t.hover, k * t.wash);
         self.sliders(settings.left + 16.0, top + 16.0, t.muted.mix(t.text, k));
-        self.control(settings, 8.0, Act::Settings, || "Settings".into(), ControlKind::Button, true, None);
+        self.control(settings, t.round, Act::Settings, || "Settings".into(), ControlKind::Button, true, None);
         (h, picker)
     }
 
@@ -1389,20 +1460,20 @@ impl Cv<'_, '_> {
         let k = if kind == Btn::Off { 0.0 } else { self.hover_t(act) };
         let ink = match kind {
             Btn::Main => {
-                self.fill(r, 8.0, t.hover, k);
+                self.fill(r, t.round, t.hover, k * t.wash);
                 t.text
             }
             Btn::Danger => {
-                self.fill(r, 8.0, t.bad, (if t.dark { 0.12 } else { 0.08 }) * k);
+                self.fill(r, t.round, t.bad, (if t.dark { 0.12 } else { 0.08 }) * k);
                 t.text.mix(t.bad, k)
             }
             Btn::Quiet => {
-                self.fill(r, 8.0, t.hover, k);
+                self.fill(r, t.round, t.hover, k * t.wash);
                 soft(&t).mix(t.text, k)
             }
             Btn::Remove(armed) => {
                 let red = if armed { 1.0 } else { k };
-                self.fill(r, 8.0, t.bad, (if t.dark { 0.12 } else { 0.08 }) * red);
+                self.fill(r, t.round, t.bad, (if t.dark { 0.12 } else { 0.08 }) * red);
                 t.muted.mix(t.bad, red)
             }
             Btn::Off => t.faint,
@@ -1414,7 +1485,7 @@ impl Cv<'_, '_> {
         } else {
             self.line(label, Font::Label, r, ink, Align::Center);
         }
-        self.control(r, 8.0, act, || name, ControlKind::Button, kind != Btn::Off, None);
+        self.control(r, t.round, act, || name, ControlKind::Button, kind != Btn::Off, None);
         r.right
     }
 
@@ -1424,10 +1495,10 @@ impl Cv<'_, '_> {
         let t = *self.t;
         let row = rect(LIST_X, y, LIST_W, SET_ROW_H);
         let k = self.hover_t(act);
-        self.fill(row, 8.0, t.hover, k);
+        self.fill(row, t.round, t.hover, k * t.wash);
         self.line(label, Font::Body, rect(EDGE, y, WIDTH - 2.0 * EDGE - 40.0, SET_ROW_H), t.text, Align::Left);
         self.check_box(WIDTH - EDGE - 8.0, y + SET_ROW_H / 2.0, key, on, k);
-        self.control(row, 8.0, act, || label.into(), ControlKind::Toggle(on), true, None);
+        self.control(row, t.round, act, || label.into(), ControlKind::Toggle(on), true, None);
         SET_ROW_H
     }
 
@@ -1455,7 +1526,7 @@ impl Cv<'_, '_> {
             } else {
                 format!("Version {version}. Check for updates")
             };
-            self.control(area, 8.0, Act::CheckUpdates, || spoken, ControlKind::Button, true, None);
+            self.control(area, t.round, Act::CheckUpdates, || spoken, ControlKind::Button, true, None);
         } else if matches!(updates, Updates::Checking | Updates::Ready) {
             // Not clickable, but a screen reader still hears where the update is.
             let spoken = if matches!(updates, Updates::Ready) {
@@ -1463,7 +1534,7 @@ impl Cv<'_, '_> {
             } else {
                 "Checking for updates"
             };
-            self.control(area, 8.0, Act::CheckUpdates, || spoken.into(), ControlKind::Button, false, None);
+            self.control(area, t.round, Act::CheckUpdates, || spoken.into(), ControlKind::Button, false, None);
         }
         let w = self.button_width("Quit", true);
         self.button(
@@ -1541,10 +1612,10 @@ impl Cv<'_, '_> {
         let t = *self.t;
         let r = rect(LIST_X, 6.0, LIST_W, 36.0);
         let k = self.hover_t(Act::Back);
-        self.fill(r, 8.0, t.hover, k);
+        self.fill(r, t.round, t.hover, k * t.wash);
         self.icon(LEAD_X, 24.0, 16.0, &[(10.0, 3.5), (5.5, 8.0), (10.0, 12.5)], t.muted.mix(t.text, k));
         self.line(title, Font::Title, rect(TEXT_X, 6.0, LIST_W - TEXT_X, 36.0), t.text, Align::Left);
-        self.control(r, 8.0, Act::Back, || format!("Back from {title}"), ControlKind::Button, true, None);
+        self.control(r, t.round, Act::Back, || format!("Back from {title}"), ControlKind::Button, true, None);
         46.0
     }
 
@@ -1652,8 +1723,15 @@ fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
     if let (true, false, Some(tag)) = (shown.is_empty(), ui.accounts.is_empty(), ui.filter_tag()) {
         let none = format!("No #{tag} accounts");
         let k = c.fade(K_EMPTY, true, MOTION_S);
-        let ink = c.t.bg.mix(c.t.muted, k);
+        let ghost = c.p.filter(|_| c.t.glass && k < 1.0);
+        let ink = if c.t.glass { c.t.muted } else { c.t.bg.mix(c.t.muted, k) };
+        if let Some(p) = ghost {
+            p.push_opacity(k);
+        }
         c.line(&none, Font::Small, rect(EDGE, y, LIST_W - EDGE, EMPTY_H), ink, Align::Left);
+        if let Some(p) = ghost {
+            p.pop_opacity();
+        }
         y += EMPTY_H;
     } else {
         c.fade(K_EMPTY, false, HOVER_S);
@@ -1663,9 +1741,11 @@ fn main_view(c: &mut Cv, ui: &Ui) -> f32 {
     if let (Some(f), Some(top)) = (from, ui.drag_top()) {
         let t = *c.t;
         let row = rect(LIST_X, top, LIST_W, ui.row_h());
-        c.drop_shadow(row, 8.0, 12.0, 10.0, if t.dark { 0.55 } else { 0.12 });
-        c.fill(row, 8.0, t.menu, 1.0);
-        c.stroke(inset(row, -0.5), 8.5, t.edge, 1.0, 1.0);
+        if !c.glass(row, t.round, 1.0) {
+            c.drop_shadow(row, 8.0, 12.0, 10.0, if t.dark { 0.55 } else { 0.12 });
+            c.fill(row, 8.0, t.menu, 1.0);
+            c.stroke(inset(row, -0.5), 8.5, t.edge, t.hair, 1.0);
+        }
         c.account(top, f, &ui.accounts[f], ui, true);
     }
     if ui.deceive_checking {
@@ -1702,6 +1782,7 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
     c.line("Accent", Font::Body, rect(EDGE, y, 140.0, SET_ROW_H), t.text, Align::Left);
     c.swatches(y, ui);
     y += SET_ROW_H;
+    y += c.check_row(y, K_GLASS, "Glass", ui.glass, Act::Glass);
     y += c.rule(y);
     y += c.check_row(y, K_USERNAMES, "Usernames", ui.show_usernames, Act::Usernames);
     y += c.check_row(y, K_ASK, "Ask to close games", ui.ask, Act::Ask);
@@ -1709,7 +1790,7 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
     // Deceive: which copy is used; clicking chooses another.
     let row = rect(LIST_X, y, LIST_W, SET_ROW_H);
     let k = c.hover_t(Act::ChooseDeceive);
-    c.fill(row, 8.0, t.hover, k);
+    c.fill(row, t.round, t.hover, k * t.wash);
     c.line("Deceive", Font::Body, rect(EDGE, y, 120.0, SET_ROW_H), t.text, Align::Left);
     let (shown, value) = match (&ui.deceive_version, ui.deceive_path.is_some()) {
         (Some(v), true) => (format!("v{v}"), format!("Chosen, version {v}")),
@@ -1720,7 +1801,7 @@ fn settings_view(c: &mut Cv, ui: &Ui) -> f32 {
     let vw = c.measure(&shown, Font::Body, 200.0).0.ceil();
     c.icon(CHEVRON_X, y + SET_ROW_H / 2.0, 14.0, &[(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)], ink);
     c.line(&shown, Font::Body, rect(WIDTH - EDGE - 14.0 - vw - 2.0, y, vw + 2.0, SET_ROW_H), ink, Align::Right);
-    c.control(row, 8.0, Act::ChooseDeceive, || "Choose Deceive".into(), ControlKind::Button, true, Some(&value));
+    c.control(row, t.round, Act::ChooseDeceive, || "Choose Deceive".into(), ControlKind::Button, true, Some(&value));
     y += SET_ROW_H + 6.0;
     if ui.deceive_checking {
         y += c.card(LIST_X, y, DECEIVE_CHECKING, false);
@@ -1766,12 +1847,13 @@ fn form_view(c: &mut Cv, ui: &Ui, f: &Form) -> f32 {
         c.line(shown, Font::Label, rect(EDGE, y, WIDTH - 2.0 * EDGE, 16.0), t.muted, Align::Left);
         y += 16.0 + 6.0;
         let r = rect(EDGE, y, WIDTH - 2.0 * EDGE, FIELD_H);
-        c.fill(r, 8.0, t.field, 1.0);
+        let round = if t.glass { 12.0 } else { 8.0 };
+        c.fill(r, round, t.field, t.well);
         // Focused, an accent edge with a soft ring outside it. On Tab it fades out of one box as
         // it fades into the next.
         let ring = c.fade(K_FOCUS + i as u32, ui.focused_field() == Some(i), HOVER_S);
-        c.outline(r, 8.0, t.field_line.mix(t.accent, ring), 1.0);
-        c.stroke(inset(r, -1.5), 9.5, t.accent, (if t.dark { 0.18 } else { 0.14 }) * ring, 3.0);
+        c.outline(r, round, t.field_line.mix(t.accent, ring), t.hair_to(ring));
+        c.stroke(inset(r, -1.5), round + 1.5, t.accent, (if t.dark { 0.18 } else { 0.14 }) * ring, 3.0);
         // The native boxes appear once the form has slid in; until then their text is drawn here,
         // up to the frame they replace it, so the text never blinks out or shifts.
         if !c.fields_shown && i < 2 {
@@ -1786,7 +1868,7 @@ fn form_view(c: &mut Cv, ui: &Ui, f: &Form) -> f32 {
             let text = rect(r.left + 11.0, r.top, r.right - r.left - 23.0, FIELD_H);
             c.line(SAVED_PASSWORD, Font::Body, text, t.faint, Align::Left);
         }
-        c.control(r, 8.0, Act::Field(i), || label.to_string(), ControlKind::Field, true, None);
+        c.control(r, round, Act::Field(i), || label.to_string(), ControlKind::Field, true, None);
         y += FIELD_H;
     }
     // The games it is for: the list shows it only when one of them is chosen (or none is ticked).

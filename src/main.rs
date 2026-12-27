@@ -18,6 +18,7 @@ mod film;
 mod flyout;
 mod form;
 mod gfx;
+mod glass;
 mod panel;
 mod pick;
 #[cfg(debug_assertions)]
@@ -29,6 +30,7 @@ mod updating;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -38,7 +40,8 @@ use accountswitcher::{accounts, deceive, install, prefs, procs, profile, rank, r
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, SetBkColor, SetTextColor, ValidateRect, HDC, HFONT};
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, SetBkColor, SetTextColor, UpdateWindow, ValidateRect, HDC, HFONT};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
@@ -71,6 +74,7 @@ const WM_PICK_DECEIVE: u32 = WM_APP + 9;
 
 const MAIN_CLASS: PCWSTR = w!("AccountSwitcherTray");
 const PANEL_CLASS: PCWSTR = w!("AccountSwitcherPanel");
+const SHADOW_CLASS: PCWSTR = w!("AccountSwitcherShadow");
 /// How far (in DIPs) a held handle must move before its account row is dragged.
 const DRAG_START: f32 = 3.0;
 
@@ -131,6 +135,25 @@ pub enum Fx {
     /// A layered window can fade as a whole, but Windows keeps an extra copy of its pixels (about
     /// 7 MB here), so the panel is layered only while it is shown.
     Layered(HWND, bool),
+    /// Shows a drawn picture in a window whose pixels each have their own opacity.
+    Layer {
+        hwnd: HWND,
+        picture: Rc<gfx::Surface>,
+        at: POINT,
+        h: i32,
+        alpha: u8,
+    },
+    /// Shows a window just beneath another.
+    Under {
+        hwnd: HWND,
+        over: HWND,
+    },
+    /// Draws a window now rather than at its next turn.
+    Repaint(HWND),
+    /// Takes a window off the screen without hiding it (it keeps the keyboard), or brings it back.
+    Cloak(HWND, bool),
+    /// The panel has been cloaked: once the screen has caught up, make it again (`flyout::remade`).
+    Remake,
     Text(HWND, String),
     Send(HWND, u32, WPARAM, LPARAM),
     Post(HWND, u32),
@@ -166,6 +189,24 @@ fn run(effects: Vec<Fx>) {
                     if want != ex {
                         SetWindowLongPtrW(h, GWL_EXSTYLE, want);
                     }
+                }
+                Fx::Layer { hwnd, picture, at, h, alpha } => picture.show(hwnd, at, h, alpha),
+                Fx::Under { hwnd, over } => {
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                    let _ = SetWindowPos(hwnd, Some(over), 0, 0, 0, 0, flags);
+                }
+                Fx::Repaint(h) => {
+                    flyout::invalidate(h);
+                    let _ = UpdateWindow(h);
+                }
+                Fx::Cloak(h, on) => {
+                    let on = windows::core::BOOL::from(on);
+                    let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, &on as *const _ as _, 4);
+                }
+                Fx::Remake => {
+                    let _ = DwmFlush();
+                    let _ = DwmFlush();
+                    with(flyout::remade);
                 }
                 Fx::Text(h, s) => {
                     let _ = SetWindowTextW(h, &HSTRING::from(s));
@@ -210,6 +251,10 @@ pub struct App {
     panel: HWND,
     gfx: Gfx,
     rt: Option<ID2D1HwndRenderTarget>,
+    /// The panel is glass: what it is made of. It is then drawn on this instead of `rt`.
+    pane: Option<flyout::Pane>,
+    /// The window under the panel that is only its shadow, shown with glass.
+    shadow: HWND,
     theme: Theme,
     taskbar_light: bool,
     ui: Ui,
@@ -226,6 +271,9 @@ pub struct App {
     fields: [HWND; 3],
     field_font: Option<(HFONT, i32)>,
     field_colours: theme::FieldColours,
+    /// The boxes as they look now, and when one was last typed or clicked in (glass draws them).
+    field_shots: Vec<form::Shot>,
+    typed_at: Instant,
     /// A failed switch, shown when the panel next opens.
     pending_error: Option<String>,
     /// An update check or install is running on its worker thread.
@@ -255,6 +303,12 @@ pub struct App {
     /// Where the window is heading: the content's full size beside the tray icon.
     target: RECT,
     target_scale: f32,
+    /// Every place it can reach as its height changes.
+    column: RECT,
+    /// Where it is at this moment of its motion: left, top, width, height, and how solid.
+    at: (i32, i32, i32, i32, u8),
+    /// It is off the screen for a moment, to be made again as glass or not.
+    remaking: bool,
     /// The window grows and shrinks upwards (taskbar below), keeping its bottom edge still.
     grow_up: bool,
     alpha: f32,
@@ -669,6 +723,12 @@ fn act(app: &mut App, a: Act) {
             prefs::set_bool(prefs::SHOW_USERNAMES, app.ui.show_usernames);
             flyout::refresh(app);
         }
+        Act::Glass => {
+            app.ui.glass = !app.ui.glass;
+            prefs::set_bool(prefs::GLASS, app.ui.glass);
+            flyout::refresh(app);
+            flyout::remake(app);
+        }
         Act::Ask => {
             app.ui.ask = !app.ui.ask;
             prefs::set_bool(prefs::ASK_BEFORE_CLOSING, app.ui.ask);
@@ -830,10 +890,19 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
     }
 }
 
+extern "system" fn plain_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
 extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_PAINT => {
+                // Glass draws the text boxes itself, from pictures of them.
+                if let Some(Some(fields)) = with(|a| a.pane.is_some().then_some(a.fields)) {
+                    let shots = form::shots(hwnd, fields);
+                    with(|a| a.field_shots = shots);
+                }
                 // The window takes its size for this frame first, then is drawn.
                 if with(flyout::before_paint).is_none() || with(flyout::paint).is_none() {
                     let _ = ValidateRect(Some(hwnd), None);
@@ -856,6 +925,7 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             }
             WM_CTLCOLOREDIT => match with(|a| (a.field_colours.text, a.field_colours.back, a.field_colours.brush)) {
                 Some((text, back, brush)) => {
+                    let (back, brush) = form::plate().unwrap_or((back, brush));
                     let dc = HDC(wparam.0 as *mut _);
                     SetTextColor(dc, text);
                     SetBkColor(dc, back);
@@ -871,7 +941,18 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         a.ui.focus = Some(Act::Field(id - form::FIELD_ID));
                         flyout::redraw(a.panel);
                     });
+                } else if code == form::EN_CHANGE {
+                    with(form::typed);
                 }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == form::CARET_TIMER => {
+                let _ = KillTimer(Some(hwnd), form::CARET_TIMER);
+                with(|a| {
+                    if a.pane.is_some() {
+                        flyout::invalidate(hwnd);
+                    }
+                });
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
@@ -1262,12 +1343,9 @@ fn main() {
     if let Some(pid) = args.iter().position(|a| a == "--updated").and_then(|i| args.get(i + 1)?.parse().ok()) {
         install::wait_for_exit(pid, Duration::from_secs(10));
     }
-    if install::enabled() {
-        if install::is_installed() {
-            install::clean_up();
-        } else if !flag("--portable") && install_self() {
-            return;
-        }
+    let installed = install::enabled() && install::is_installed();
+    if install::enabled() && !installed && !flag("--portable") && install_self() {
+        return;
     }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1279,6 +1357,11 @@ fn main() {
                 let _ = PostMessageW(Some(h), WM_SHOW_PANEL, WPARAM(0), LPARAM(0));
             }
             return;
+        }
+        // Only the one copy that stays: beside a running copy's files, it would wait for them, and could
+        // take away an update being put in place.
+        if installed {
+            install::clean_up();
         }
         let inst: HINSTANCE = GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default();
         // The app icon (resource 1) on both window classes, so Task Manager and anything else that
@@ -1347,6 +1430,19 @@ fn main() {
         ) else {
             return;
         };
+        let sc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(plain_proc),
+            hInstance: inst,
+            lpszClassName: SHADOW_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&sc);
+        // Clicks go through it, and it never takes the keyboard.
+        let style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        let shadow =
+            CreateWindowExW(style, SHADOW_CLASS, PCWSTR::null(), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)
+                .unwrap_or_default();
         let Ok(gfx) = Gfx::new() else { return };
         let mut ui = Ui::new();
         theme::load_choices(&mut ui);
@@ -1356,7 +1452,7 @@ fn main() {
             ui.updates = Updates::Idle;
         }
         let theme = theme::theme_for(&ui, light);
-        theme::apply_dwm(panel, &theme);
+        theme::apply_dwm(panel, &theme, false);
         let mut freq = 0i64;
         let _ = QueryPerformanceFrequency(&mut freq);
         ui.motion.freq = freq;
@@ -1394,6 +1490,13 @@ fn main() {
             grab_cursor: None,
             target: RECT::default(),
             target_scale: 1.0,
+            column: RECT::default(),
+            at: Default::default(),
+            remaking: false,
+            pane: None,
+            shadow,
+            field_shots: Vec::new(),
+            typed_at: Instant::now(),
             grow_up: true,
             alpha: 1.0,
             page_was_moving: false,
@@ -1431,13 +1534,25 @@ fn main() {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if pre_translate(&msg) {
+                with(form::typed);
                 continue;
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            // Keys and the mouse move a text box's caret and selection, which it doesn't report.
+            if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message)
+                || (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg.message)
+            {
+                with(|a| {
+                    if form::field_index(a, msg.hwnd).is_some() && (msg.message != WM_MOUSEMOVE || msg.wParam.0 != 0) {
+                        form::typed(a);
+                    }
+                });
+            }
         }
         // Tear down while Direct2D and COM are still loaded; left to the end of the process, the
         // app state would be released after them, and the process would end with an error.
+        let _ = DestroyWindow(shadow);
         let _ = DestroyWindow(panel);
         drop(APP.with(|c| c.borrow_mut().take()));
         CoUninitialize();
