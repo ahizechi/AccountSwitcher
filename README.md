@@ -72,8 +72,8 @@ Good to know:
 
 ## Updates
 
-AccountSwitcher never moves you to a new version on its own, except for an important update, which installs in the
-background. To get the newest version any time, open **Settings** and click the version number.
+AccountSwitcher updates itself. It checks for a new version every 10 minutes, installs it in the background and restarts
+when you're not using it. To check straight away, open **Settings** and click the version number.
 
 ## Privacy
 

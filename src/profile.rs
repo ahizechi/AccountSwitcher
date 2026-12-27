@@ -137,6 +137,13 @@ pub fn update_feed() -> Option<PathBuf> {
     test_dir("ACCOUNTSWITCHER_UPDATE_FEED")
 }
 
+/// How often a test copy looks for a new release, in milliseconds: every second unless the test says
+/// otherwise. None for the real app.
+pub fn update_check_ms() -> Option<u32> {
+    name()?;
+    Some(std::env::var("ACCOUNTSWITCHER_UPDATE_CHECK_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000))
+}
+
 /// An extra release key to trust, as base64 (tests only).
 pub fn update_test_key() -> Option<String> {
     name()?;

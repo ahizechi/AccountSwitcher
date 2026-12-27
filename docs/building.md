@@ -30,11 +30,11 @@ feeds, so they never touch your own and nothing appears on screen. They never co
 - The Riot Client's location comes from Riot's install records in `%ProgramData%\Riot Games`. Sign-in uses Windows UI
   Automation (the interface screen readers use); no keystrokes are sent.
 - Updates come from this repository's latest GitHub release, without GitHub's API. Every 10 minutes the app reads
-  where `github.com/<repo>/releases/latest` redirects; only when that tag is newer does it download the release's
-  `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` together. The list must carry a valid ECDSA P-256 signature from a key
-  built into the app. The app installs the release by itself only when that signed list names a minimum version
-  above the one running (`release.ps1 -Mandatory` sets it, and later releases keep it); clicking the version in
-  Settings installs any newer release, downloading the executable alongside the list. The executable must match its
+  where `github.com/<repo>/releases/latest` redirects; when that tag is newer it downloads the release's
+  executable, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` together and installs it, so every release reaches every
+  installed copy; clicking the version in Settings only checks sooner. The list must carry a valid ECDSA P-256
+  signature from a key built into the app. Copies up to 0.3.0 install a release by themselves only when the list names
+  a minimum version above theirs, so `release.ps1` always names the new version. The executable must match its
   SHA-256 in the list. The new file is swapped in at once and the app restarts into it when its panel is closed and
   it isn't signing in.
 
@@ -42,5 +42,5 @@ feeds, so they never touch your own and nothing appears on screen. They never co
 
 Releases are built, signed and published from the maintainer's PC with `scripts\release.ps1`.
 It uploads to a draft release, checks the draft and only then publishes it, so a failed run leaves
-nothing public. Run it again to finish: a tag already on this commit is kept (with its minimum
-version) and the draft is filled again. A published release is never changed.
+nothing public. Run it again to finish: a tag already on this commit is kept and the draft is
+filled again. A published release is never changed.

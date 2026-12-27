@@ -85,7 +85,7 @@ struct Switched {
 /// What a worker thread finished.
 enum Done {
     Switched(Switched),
-    Update(Result<updating::Found, String>),
+    Update(Result<Option<update::Version>, String>),
     /// A chosen Deceive was checked and copied, or why not.
     Deceive(Result<deceive::Chosen, String>),
     Ranks(Ranked),

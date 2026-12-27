@@ -1,6 +1,6 @@
-//! Self-updates of the installed copy: a background check every 10 minutes installs only a
-//! release made mandatory, a click on the version in Settings installs any newer one, and the app
-//! restarts into what was installed once nobody is using it.
+//! Self-updates of the installed copy: a check every 10 minutes installs any newer release, a click
+//! on the version in Settings checks straight away, and the app restarts into what was installed once
+//! nobody is using it.
 
 use accountswitcher::{install, profile, update};
 use windows::Win32::Foundation::HWND;
@@ -17,36 +17,18 @@ const T_RESTART: usize = 6;
 /// How often a waiting restart looks again whether the app is free (milliseconds).
 const RESTART_POLL: u32 = 2000;
 
-/// What an update check found.
-pub enum Found {
-    /// Nothing newer.
-    Nothing,
-    /// A newer release this copy isn't required to install; only asking installs it.
-    Optional,
-    /// A release now in place on disk.
-    Installed(update::Version),
-}
-
 /// Whether this copy updates itself: the installed copy of a release build.
 pub fn offered() -> bool {
     install::enabled() && install::is_installed()
 }
 
-/// How often the installed copy looks for a new release (milliseconds). Test profiles look every
-/// second.
+/// How often the installed copy looks for a new release (milliseconds).
 fn check_every() -> u32 {
-    if profile::name().is_some() {
-        1000
-    } else {
-        update::CHECK_EVERY.as_millis() as u32
-    }
+    profile::update_check_ms().unwrap_or(update::CHECK_EVERY.as_millis() as u32)
 }
 
-/// Looks for a newer release on a worker thread and, when this copy should take it, downloads,
-/// verifies and swaps it in. `asked`: the user clicked the version in Settings, which installs any
-/// newer release and shows how it went. Otherwise (the regular background check) only a release
-/// whose signed list sets a minimum version above this one is installed: nobody is moved to a new
-/// version until the maintainer makes it mandatory.
+/// Looks for a newer release on a worker thread and downloads, verifies and swaps it in. `asked`: the
+/// user clicked the version in Settings, which shows how it went.
 pub fn start(app: &mut App, asked: bool) {
     if app.ui.updates == Updates::Off {
         return;
@@ -66,34 +48,22 @@ pub fn start(app: &mut App, asked: bool) {
     let main = app.main.0 as usize;
     std::thread::spawn(move || {
         let result = (|| {
-            let Some(latest) = update::latest_version()?.filter(|v| *v > after) else { return Ok(Found::Nothing) };
-            let bytes = if asked {
-                update::download_release(latest)?
-            } else {
-                // The executable is downloaded only once the signed list says this copy must update.
-                let sums = update::signed_sums(latest)?;
-                if !update::signed_minimum(&sums).is_some_and(|m| after < m) {
-                    return Ok(Found::Optional);
-                }
-                update::download(latest, &sums)?
-            };
-            update::replace(&exe, &bytes, latest)?;
-            Ok(Found::Installed(latest))
+            let Some(latest) = update::latest_version()?.filter(|v| *v > after) else { return Ok(None) };
+            update::replace(&exe, &update::download_release(latest)?, latest)?;
+            Ok(Some(latest))
         })();
         deliver(main, Done::Update(result));
     });
 }
 
-pub fn on_done(app: &mut App, result: Result<Found, String>) {
+/// The worker finished: `result` is the version now in place on disk, or None with nothing newer.
+pub fn on_done(app: &mut App, result: Result<Option<update::Version>, String>) {
     app.updating = false;
     let asked = std::mem::take(&mut app.update_asked);
     match result {
         Ok(found) => {
-            match found {
-                Found::Installed(v) => app.updated_to = Some(v),
-                // The click came while a background check was running: check again, as asked.
-                Found::Optional if asked => return start(app, true),
-                Found::Optional | Found::Nothing => {}
+            if found.is_some() {
+                app.updated_to = found;
             }
             if app.updated_to.is_some() {
                 app.restart_asked |= asked;
@@ -168,7 +138,7 @@ fn restart(app: &mut App, open: bool) {
 /// Starts the background checks; the first waits a little, so starting with Windows isn't slowed
 /// by it.
 pub fn schedule(main: HWND) {
-    let first = if profile::name().is_some() { 1000 } else { 30_000 };
+    let first = profile::update_check_ms().unwrap_or(30_000);
     unsafe { SetTimer(Some(main), T_UPDATE, first, None) };
 }
 

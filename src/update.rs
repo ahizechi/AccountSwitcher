@@ -1,12 +1,10 @@
 //! Updates from this app's GitHub releases.
 //!
 //! Every 10 minutes the installed copy asks github.com which release is the latest (where the
-//! "latest release" page redirects to). Only when that is newer does it download the release's
-//! `SHA256SUMS.txt` and its signature, together, from the release's download address; the list must
-//! carry a valid signature from a release key built in here. It may name a minimum version
-//! (`signed_minimum`); only a copy older than that installs the release by itself. Clicking the
-//! version in Settings installs any newer release, downloading the executable alongside the list.
-//! Installing means checking the executable against the signed list, checking its version, and
+//! "latest release" page redirects to). When that is newer, it downloads the
+//! release's executable, `SHA256SUMS.txt` and the list's signature together from the release's
+//! download address and installs it. The list must carry a valid signature from a release key built
+//! in here. Installing means checking the executable against the signed list, checking its version, and
 //! swapping it in beside the running copy, which restarts into it once nobody is using it. None of
 //! this uses GitHub's API, so its limits never stop an update.
 //!
@@ -39,13 +37,9 @@ const MAX_SUMS: u64 = 64 * 1024;
 const MAX_SIGNATURE: u64 = 1024;
 const SUMS: &str = "SHA256SUMS.txt";
 const SIGNATURE: &str = "SHA256SUMS.txt.sig";
-/// How often the installed copy asks which release is the latest: the longest a mandatory release
-/// takes to arrive.
+/// How often the installed copy asks which release is the latest: the longest a release takes to
+/// arrive.
 pub const CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
-/// How a release's `SHA256SUMS.txt` names the version every older copy must update from, followed
-/// by that version (`scripts/release.ps1 -Mandatory`). Zeros stand where a hash would be, so copies
-/// that predate it still read the list.
-pub const MINIMUM_LINE: &str = "0000000000000000000000000000000000000000000000000000000000000000 *minimum-version ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u16, pub u16, pub u16);
@@ -101,16 +95,6 @@ pub fn signed_hash(sums: &str, name: &str) -> Option<String> {
         }
     }
     hit
-}
-
-/// The minimum version a signed list names, if any. Several, or one that isn't a version, name none.
-pub fn signed_minimum(sums: &str) -> Option<Version> {
-    let mut named = sums.lines().filter_map(|l| l.trim_end_matches('\r').strip_prefix(MINIMUM_LINE));
-    let first = named.next()?;
-    if named.next().is_some() {
-        return None;
-    }
-    Version::parse(first)
 }
 
 fn base64(text: &str) -> Option<Vec<u8>> {
@@ -335,21 +319,6 @@ fn verified_exe(version: Version, sums: &str, exe: Vec<u8>) -> Result<Vec<u8>, S
         return Err(unverified());
     }
     Ok(exe)
-}
-
-/// `version`'s `SHA256SUMS.txt`, once its signature matches a trusted key. Both files download at
-/// once.
-pub fn signed_sums(version: Version) -> Result<String, String> {
-    let (sums, signature) = std::thread::scope(|s| {
-        let signature = s.spawn(|| fetch(version, SIGNATURE, MAX_SIGNATURE));
-        (fetch(version, SUMS, MAX_SUMS), signature.join().unwrap_or_else(|_| Err(unverified())))
-    });
-    verified_sums(sums?, signature?)
-}
-
-/// `version`'s executable, once it matches `sums` (from `signed_sums`).
-pub fn download(version: Version, sums: &str) -> Result<Vec<u8>, String> {
-    verified_exe(version, sums, fetch(version, &exe_name(version), MAX_EXE)?)
 }
 
 /// `version`'s executable and its signed list, all three files downloading at once; Ok once the
